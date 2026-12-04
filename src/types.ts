@@ -1,5 +1,5 @@
-export type UserRole = 'admin' | 'organizer' | 'attendee' | 'user';
-export type AssignableUserRole = 'attendee' | 'organizer' | 'admin';
+export type UserRole = 'admin' | 'user';
+export type AssignableUserRole = 'user' | 'admin';
 export type UserAccountStatus = 'active' | 'locked';
 
 export interface AppUser {

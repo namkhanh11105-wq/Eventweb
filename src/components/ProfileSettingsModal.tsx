@@ -209,7 +209,7 @@ export function ProfileSettingsModal({
                   ) : (
                     <>
                       <UserIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>{getUserRoleMeta(currentUser.role).label}</span>
+                      <span>{getUserRoleMeta(currentUser.role).displayLabel}</span>
                     </>
                   )}
                   <span aria-hidden="true">·</span>

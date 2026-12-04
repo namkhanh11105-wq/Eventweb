@@ -793,32 +793,26 @@ export const REGISTRATION_STATUS_META: Record<
 };
 
 export const USER_ROLE_OPTIONS: { value: AssignableUserRole; label: string; shortLabel: string }[] = [
-  { value: 'attendee', label: 'Người tham dự (Attendee)', shortLabel: 'Attendee' },
-  { value: 'organizer', label: 'Người tổ chức (Organizer)', shortLabel: 'Organizer' },
-  { value: 'admin', label: 'Quản trị viên (Admin)', shortLabel: 'Admin' },
+  { value: 'user', label: 'User', shortLabel: 'User' },
+  { value: 'admin', label: 'Admin', shortLabel: 'Admin' },
 ];
 
 export const USER_ROLE_META: Record<
   AssignableUserRole,
-  { label: string; shortLabel: string; textClass: string; badgeClass: string }
+  { label: string; displayLabel: string; shortLabel: string; textClass: string; badgeClass: string }
 > = {
   admin: {
-    label: 'Quản trị viên',
+    label: 'Admin',
+    displayLabel: 'Quản trị viên (Admin)',
     shortLabel: 'Admin',
     textClass: 'text-indigo-700 dark:text-indigo-300',
     badgeClass:
       'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30',
   },
-  organizer: {
-    label: 'Người tổ chức',
-    shortLabel: 'Organizer',
-    textClass: 'text-sky-700 dark:text-sky-300',
-    badgeClass:
-      'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-400/30',
-  },
-  attendee: {
-    label: 'Người tham dự',
-    shortLabel: 'Attendee',
+  user: {
+    label: 'User',
+    displayLabel: 'Thành viên (User)',
+    shortLabel: 'User',
     textClass: 'text-slate-700 dark:text-slate-300',
     badgeClass:
       'bg-slate-100 text-slate-700 border-slate-200 dark:bg-white/10 dark:text-slate-200 dark:border-white/15',
@@ -826,9 +820,7 @@ export const USER_ROLE_META: Record<
 };
 
 export function normalizeUserRole(role?: UserRole | string | null): AssignableUserRole {
-  if (role === 'admin') return 'admin';
-  if (role === 'organizer') return 'organizer';
-  return 'attendee';
+  return role === 'admin' ? 'admin' : 'user';
 }
 
 export function getUserRoleMeta(role?: UserRole | string | null) {

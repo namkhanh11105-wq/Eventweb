@@ -1260,7 +1260,7 @@ export function UserLayout({
                     <span>
                       {currentUser.role === 'admin'
                         ? 'Quản trị viên'
-                        : getUserRoleMeta(currentUser.role).label}
+                        : getUserRoleMeta(currentUser.role).displayLabel}
                     </span>
                   </span>
                 </div>

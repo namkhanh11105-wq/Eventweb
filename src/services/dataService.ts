@@ -67,12 +67,6 @@ function resolveUserRole(email: string, storedRole?: unknown): UserRole {
   if (isAdminEmail(email) || storedRole === 'admin') {
     return 'admin';
   }
-  if (storedRole === 'organizer') {
-    return 'organizer';
-  }
-  if (storedRole === 'attendee') {
-    return 'attendee';
-  }
   return 'user';
 }
 
@@ -402,7 +396,7 @@ export async function registerAccount(params: {
     } catch {
       // Non-fatal if displayName update fails silently
     }
-    const role: UserRole = isAdminEmail(email) ? 'admin' : 'attendee';
+    const role: UserRole = isAdminEmail(email) ? 'admin' : 'user';
     const profile: AppUser = {
       uid: cred.user.uid,
       fullName,
@@ -799,6 +793,9 @@ export async function updateUserRole(params: {
   const uid = String(params.uid ?? '').trim();
   if (!uid) {
     throw new Error('Thiếu mã định danh tài khoản.');
+  }
+  if (params.role !== 'user' && params.role !== 'admin') {
+    throw new Error('Vai trò tài khoản không hợp lệ.');
   }
   const userRef = doc(firestore, 'users', uid);
 

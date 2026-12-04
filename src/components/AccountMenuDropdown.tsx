@@ -149,7 +149,7 @@ export function AccountMenuDropdown({
                 ) : (
                   <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
                     <UserIcon className="w-3 h-3" />
-                    <span>{getUserRoleMeta(currentUser.role).label}</span>
+                    <span>{getUserRoleMeta(currentUser.role).displayLabel}</span>
                   </span>
                 )}
               </div>

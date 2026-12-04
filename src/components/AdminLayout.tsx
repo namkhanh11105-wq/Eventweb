@@ -501,16 +501,16 @@ export function AdminLayout({
   const userStats = useMemo(() => {
     let activeCount = 0;
     let lockedCount = 0;
-    let organizerCount = 0;
+    let userCount = 0;
     let adminCount = 0;
     for (const u of users) {
       if (normalizeUserStatus(u.status) === 'locked') lockedCount += 1;
       else activeCount += 1;
       const role = normalizeUserRole(u.role);
       if (role === 'admin') adminCount += 1;
-      else if (role === 'organizer') organizerCount += 1;
+      else userCount += 1;
     }
-    return { activeCount, lockedCount, organizerCount, adminCount };
+    return { activeCount, lockedCount, userCount, adminCount };
   }, [users]);
 
   const filteredUsers = useMemo(() => {
@@ -3460,9 +3460,9 @@ export function AdminLayout({
                           setUserRoleFilter(e.target.value as 'all' | AssignableUserRole)
                         }
                         aria-label="Lọc theo vai trò"
-                        className="w-full sm:w-52 h-10 pl-8 pr-3 text-xs sm:text-sm bg-slate-50/70 dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                        className="w-full sm:w-44 h-10 pl-8 pr-3 text-xs sm:text-sm bg-slate-50/70 dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500 cursor-pointer"
                       >
-                        <option value="all">Tất cả vai trò</option>
+                        <option value="all">Tất cả</option>
                         {USER_ROLE_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
@@ -3557,8 +3557,6 @@ export function AdminLayout({
                                       ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
                                       : roleVal === 'admin'
                                       ? 'bg-indigo-600 text-white'
-                                      : roleVal === 'organizer'
-                                      ? 'bg-sky-600 text-white'
                                       : 'bg-slate-900 text-white dark:bg-slate-700'
                                   }`}
                                 >
@@ -3709,8 +3707,6 @@ export function AdminLayout({
                                           ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
                                           : roleVal === 'admin'
                                           ? 'bg-indigo-600 text-white'
-                                          : roleVal === 'organizer'
-                                          ? 'bg-sky-600 text-white'
                                           : 'bg-slate-900 text-white dark:bg-slate-700'
                                       }`}
                                     >
@@ -4723,8 +4719,6 @@ export function AdminLayout({
                         ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
                         : roleVal === 'admin'
                         ? 'bg-indigo-600 text-white'
-                        : roleVal === 'organizer'
-                        ? 'bg-sky-600 text-white'
                         : 'bg-slate-900 text-white dark:bg-slate-700'
                     }`}
                   >
