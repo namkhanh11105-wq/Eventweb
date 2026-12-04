@@ -71,12 +71,14 @@ export function EventGalleryPicker({
   } = useSlidingIndicator(mode, accentColor);
 
   const activePillBgClass =
-    accentColor === 'indigo' ? 'bg-indigo-600' : 'bg-slate-950';
+    accentColor === 'indigo'
+      ? 'bg-indigo-600'
+      : 'bg-slate-950 dark:bg-indigo-500';
 
   const activeFocusBorder =
     accentColor === 'indigo'
-      ? 'focus:border-indigo-600'
-      : 'focus:border-slate-900';
+      ? 'focus:border-indigo-600 dark:focus:border-indigo-400'
+      : 'focus:border-slate-900 dark:focus:border-indigo-400';
 
   const currentGalleryEmbeddedBytes = images.reduce(
     (sum, img) => sum + (img.url.startsWith('data:image/') ? estimateDataUrlBytes(img.url) : 0),
@@ -212,22 +214,22 @@ export function EventGalleryPicker({
   }
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 sm:p-4 space-y-3.5">
+    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 dark:border-white/10 dark:bg-slate-950/55 p-3.5 sm:p-4 space-y-3.5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
           <div className="flex items-center gap-2">
             <label
               htmlFor={inputId}
-              className="text-xs font-bold text-slate-800 flex items-center gap-1.5"
+              className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5"
             >
-              <Images className="w-3.5 h-3.5 text-indigo-600" />
+              <Images className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
               <span>Thư viện ảnh địa điểm / chuẩn bị (tùy chọn)</span>
             </label>
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white border border-slate-200 text-slate-700 tabular-nums">
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white border border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-white/15 dark:text-slate-200 tabular-nums">
               {images.length}/{maxImages} ảnh
             </span>
           </div>
-          <p className="text-[11px] text-slate-500 mt-0.5">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
             Đính kèm ảnh khu vực tổ chức, sân khấu, bãi cỏ dã ngoại... Ảnh tải lên được tự động nén nhẹ dưới ~200KB.
           </p>
         </div>
@@ -237,7 +239,7 @@ export function EventGalleryPicker({
           ref={modeTabRef}
           role="tablist"
           aria-label="Cách thêm ảnh thư viện"
-          className="relative inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-full self-start sm:self-auto shrink-0"
+          className="relative inline-flex items-center gap-1 p-1 bg-white border border-slate-200 dark:bg-slate-900 dark:border-white/15 rounded-full self-start sm:self-auto shrink-0"
         >
           <span
             aria-hidden="true"
@@ -261,7 +263,7 @@ export function EventGalleryPicker({
             className={`relative z-10 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full transition-colors duration-200 cursor-pointer whitespace-nowrap ${
               mode === 'upload'
                 ? 'text-white'
-                : 'text-slate-600 hover:text-slate-900'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
             }`}
           >
             <Upload className="w-3.5 h-3.5" />
@@ -279,7 +281,7 @@ export function EventGalleryPicker({
             className={`relative z-10 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full transition-colors duration-200 cursor-pointer whitespace-nowrap ${
               mode === 'url'
                 ? 'text-white'
-                : 'text-slate-600 hover:text-slate-900'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
             }`}
           >
             <Link2 className="w-3.5 h-3.5" />
@@ -321,35 +323,35 @@ export function EventGalleryPicker({
           }}
           className={`flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 rounded-xl border border-dashed transition-colors ${
             remainingSlots <= 0
-              ? 'border-slate-200 bg-slate-100/70 cursor-not-allowed opacity-70'
+              ? 'border-slate-200 bg-slate-100/70 dark:border-white/10 dark:bg-slate-900/50 cursor-not-allowed opacity-70'
               : isDragging
-              ? 'border-indigo-500 bg-indigo-50/70 cursor-pointer'
-              : 'border-slate-300 bg-white hover:border-slate-400 hover:bg-slate-50/50 cursor-pointer'
+              ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-500/15 cursor-pointer'
+              : 'border-slate-300 bg-white hover:border-slate-400 hover:bg-slate-50/50 dark:border-white/20 dark:bg-slate-900/75 dark:hover:border-white/35 dark:hover:bg-slate-900 cursor-pointer'
           }`}
         >
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-9 h-9 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center shrink-0">
+            <span className="w-9 h-9 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 dark:bg-slate-800 dark:border-white/10 dark:text-slate-200 flex items-center justify-center shrink-0">
               {processing ? (
-                <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                <Loader2 className="w-4 h-4 animate-spin text-indigo-600 dark:text-indigo-400" />
               ) : (
                 <ImagePlus className="w-4 h-4" />
               )}
             </span>
             <div className="min-w-0 text-left">
-              <div className="text-xs font-semibold text-slate-800 truncate">
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
                 {processing
                   ? 'Đang thu nhỏ và nén ảnh chuẩn Firestore...'
                   : remainingSlots > 0
                   ? `Chọn hoặc kéo thả ảnh từ máy (còn ${remainingSlots} chỗ)`
                   : `Đã đạt giới hạn tối đa ${maxImages} ảnh`}
               </div>
-              <div className="text-[11px] text-slate-500">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
                 Hỗ trợ chọn nhiều file JPG, PNG, WEBP cùng lúc · Tự động nén nhẹ
               </div>
             </div>
           </div>
 
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg shrink-0 whitespace-nowrap">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 dark:text-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-lg shrink-0 whitespace-nowrap">
             <Upload className="w-3.5 h-3.5" />
             <span>Chọn ảnh</span>
           </span>
@@ -368,14 +370,14 @@ export function EventGalleryPicker({
               onKeyDown={handleUrlKeyDown}
               disabled={remainingSlots <= 0}
               placeholder="https://example.com/hinh-anh-dia-diem.jpg"
-              className={`w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none ${activeFocusBorder} disabled:opacity-60`}
+              className={`w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-slate-200 dark:bg-slate-900/90 dark:border-white/15 dark:text-slate-100 dark:placeholder:text-slate-500 rounded-xl focus:outline-none ${activeFocusBorder} disabled:opacity-60`}
             />
           </div>
           <button
             type="button"
             onClick={handleAddUrl}
             disabled={remainingSlots <= 0 || !urlInput.trim()}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200 rounded-xl cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
           >
             <ImagePlus className="w-3.5 h-3.5" />
             <span>Thêm vào thư viện</span>
@@ -387,7 +389,7 @@ export function EventGalleryPicker({
       {errorMsg && (
         <div
           role="alert"
-          className="flex items-start gap-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700"
+          className="flex items-start gap-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 dark:bg-rose-500/15 dark:border-rose-500/35 text-xs text-rose-700 dark:text-rose-200"
         >
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{errorMsg}</span>
@@ -406,9 +408,9 @@ export function EventGalleryPicker({
             return (
               <div
                 key={img.id}
-                className="rounded-xl border border-slate-200 bg-white overflow-hidden flex flex-col"
+                className="rounded-xl border border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900/85 overflow-hidden flex flex-col"
               >
-                <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
+                <div className="relative aspect-[16/10] bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   {!isBroken ? (
                     <img
                       src={img.url}
@@ -420,7 +422,7 @@ export function EventGalleryPicker({
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center px-3 text-center bg-slate-100 text-slate-500">
+                    <div className="w-full h-full flex flex-col items-center justify-center px-3 text-center bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
                       <AlertCircle className="w-5 h-5 mb-1 text-amber-500" />
                       <span className="text-[11px]">Không tải được ảnh URL</span>
                     </div>
@@ -437,7 +439,7 @@ export function EventGalleryPicker({
                     onClick={() => handleRemoveImage(img.id)}
                     aria-label={`Xóa ảnh ${idx + 1}`}
                     title="Xóa ảnh khỏi thư viện"
-                    className="absolute top-2 right-2 w-7 h-7 rounded-lg bg-white/95 hover:bg-rose-50 text-slate-700 hover:text-rose-600 border border-slate-200/80 shadow-xs flex items-center justify-center cursor-pointer transition-colors"
+                    className="absolute top-2 right-2 w-7 h-7 rounded-lg bg-white/95 hover:bg-rose-50 text-slate-700 hover:text-rose-600 border border-slate-200/80 dark:bg-slate-900/90 dark:text-slate-200 dark:border-white/15 dark:hover:bg-rose-500/20 dark:hover:text-rose-300 shadow-xs flex items-center justify-center cursor-pointer transition-colors"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -450,7 +452,7 @@ export function EventGalleryPicker({
                     value={img.caption}
                     onChange={(e) => handleCaptionChange(img.id, e.target.value)}
                     placeholder="Chú thích ngắn (tùy chọn)..."
-                    className={`w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none ${activeFocusBorder}`}
+                    className={`w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder:text-slate-400 focus:bg-white dark:bg-slate-950/75 dark:border-white/15 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950 focus:outline-none ${activeFocusBorder}`}
                   />
 
                   {onSetAsBanner && (
@@ -460,8 +462,8 @@ export function EventGalleryPicker({
                       disabled={isCurrentBanner}
                       className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors ${
                         isCurrentBanner
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-400/30 cursor-default'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 cursor-pointer'
                       }`}
                     >
                       {isCurrentBanner ? (

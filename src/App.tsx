@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CalendarDays, CheckCircle2, X } from 'lucide-react';
+import { AmbientBackground, type AppTheme } from './components/AmbientBackground';
 import { AuthScreen } from './components/AuthScreen';
 import { TopProgressBar, prefersReducedMotion, triggerPageProgress } from './components/MotionPrimitives';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
@@ -86,14 +87,62 @@ export default function App() {
   const rootTransitionTimerRef = useRef<number | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
 
+  const [theme, setTheme] = useState<AppTheme>(() => {
+    try {
+      return window.localStorage.getItem('ef_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+  const [ambientEnabled, setAmbientEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('ef_ambient_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
   const [pendingServiceBooking, setPendingServiceBooking] =
     useState<PreselectedServiceBooking | null>(null);
   const pendingServiceBookingRef = useRef<PreselectedServiceBooking | null>(null);
   const [openCreateRequestSignal, setOpenCreateRequestSignal] = useState(0);
 
   useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      window.localStorage.setItem('ef_theme', theme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('ef_ambient_enabled', ambientEnabled ? 'true' : 'false');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [ambientEnabled]);
+
+  useEffect(() => {
     pendingServiceBookingRef.current = pendingServiceBooking;
   }, [pendingServiceBooking]);
+
+  const authViewRef = useRef<AuthViewState | null>(authView);
+  useEffect(() => {
+    authViewRef.current = authView;
+  }, [authView]);
+
+  const prevAuthIdentityRef = useRef<{
+    initialized: boolean;
+    uid: string | null;
+    isAdmin: boolean;
+  }>({ initialized: false, uid: null, isAdmin: false });
 
   useEffect(() => {
     return () => {
@@ -233,54 +282,82 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const unsubAuth = subscribeAuthUser((user) => {
-      setCurrentUser(user);
-      setAuthReady(true);
-      setPermissionWarning(null);
+    const unsubAuth = subscribeAuthUser(
+      (user) => {
+        setCurrentUser(user);
+        setAuthReady(true);
+        setPermissionWarning(null);
 
-      const currentRoute = parseRouteFromLocation(window.location.pathname, window.location.search);
+        const nextUid = user?.uid ?? null;
+        const nextIsAdmin = user?.role === 'admin';
+        const prevIdentity = prevAuthIdentityRef.current;
+        const identityOrPrivilegeChanged =
+          !prevIdentity.initialized ||
+          prevIdentity.uid !== nextUid ||
+          prevIdentity.isAdmin !== nextIsAdmin;
 
-      if (user) {
-        setAuthView(null);
-        if (user.role === 'admin') {
-          setPendingServiceBooking(null);
-          pendingServiceBookingRef.current = null;
-          setPortalView('admin');
-          pushBrowserPath('/quan-tri');
+        prevAuthIdentityRef.current = {
+          initialized: true,
+          uid: nextUid,
+          isAdmin: nextIsAdmin,
+        };
+
+        if (!identityOrPrivilegeChanged) {
+          return;
+        }
+
+        const currentRoute = parseRouteFromLocation(
+          window.location.pathname,
+          window.location.search
+        );
+
+        if (user) {
+          setAuthView(null);
+          if (user.role === 'admin') {
+            setPendingServiceBooking(null);
+            pendingServiceBookingRef.current = null;
+            setPortalView('admin');
+            pushBrowserPath('/quan-tri');
+          } else {
+            setPortalView('public');
+            if (pendingServiceBookingRef.current) {
+              setPublicPage('tickets');
+              setMyEventsTab('requests');
+              setSelectedEventId(null);
+              setOpenCreateRequestSignal((prev) => prev + 1);
+              pushBrowserPath(getPathForPublicPage('tickets', undefined, 'requests'));
+            } else if (currentRoute.view === 'public') {
+              setPublicPage(currentRoute.page);
+              if (currentRoute.page === 'tickets' && currentRoute.tab) {
+                setMyEventsTab(currentRoute.tab);
+              }
+              setSelectedEventId(
+                currentRoute.page === 'event_detail' ? currentRoute.eventId : null
+              );
+            } else {
+              setPublicPage('discover');
+              setSelectedEventId(null);
+              pushBrowserPath('/');
+            }
+          }
         } else {
           setPortalView('public');
-          if (pendingServiceBookingRef.current) {
-            setPublicPage('tickets');
-            setMyEventsTab('requests');
-            setSelectedEventId(null);
-            setOpenCreateRequestSignal((prev) => prev + 1);
-            pushBrowserPath(getPathForPublicPage('tickets', undefined, 'requests'));
-          } else if (currentRoute.view === 'public') {
-            setPublicPage(currentRoute.page);
-            if (currentRoute.page === 'tickets' && currentRoute.tab) {
-              setMyEventsTab(currentRoute.tab);
-            }
-            setSelectedEventId(
-              currentRoute.page === 'event_detail' ? currentRoute.eventId : null
-            );
-          } else {
+          setRegistrations([]);
+          setUsers([]);
+          setContactInquiries([]);
+          if (currentRoute.view === 'admin') {
             setPublicPage('discover');
             setSelectedEventId(null);
             pushBrowserPath('/');
           }
         }
-      } else {
-        setPortalView('public');
-        setRegistrations([]);
-        setUsers([]);
-        setContactInquiries([]);
-        if (currentRoute.view === 'admin') {
-          setPublicPage('discover');
-          setSelectedEventId(null);
-          pushBrowserPath('/');
+      },
+      (lockedMessage) => {
+        if (!authViewRef.current) {
+          showToast(lockedMessage, 'error');
         }
       }
-    });
+    );
     return () => unsubAuth();
   }, []);
 
@@ -420,11 +497,20 @@ export default function App() {
     ? 'admin'
     : 'public';
 
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  const handleToggleAmbient = () => {
+    setAmbientEnabled((prev) => !prev);
+  };
+
   return (
     <>
+      <AmbientBackground theme={theme} enabled={ambientEnabled} />
       <TopProgressBar />
       <div
-        className={`min-h-screen transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
+        className={`relative z-10 min-h-screen transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none motion-reduce:transform-none ${
           isRootTransitioningOut ? 'opacity-0 scale-[0.985] pointer-events-none' : 'opacity-100'
         }`}
       >
@@ -433,25 +519,25 @@ export default function App() {
         <div
           aria-busy="true"
           aria-label="Đang kiểm tra phiên đăng nhập EventFlow"
-          className="min-h-screen bg-[#F8FAFC] flex flex-col"
+          className="min-h-screen bg-transparent flex flex-col"
         >
           {/* Anti-flicker Navbar Skeleton */}
-          <div className="h-14 bg-white/85 backdrop-blur-md border-b border-slate-200/70 px-4 sm:px-6 lg:px-8 flex items-center justify-between">
+          <div className="h-14 bg-white/85 dark:bg-slate-950/75 backdrop-blur-md border-b border-slate-200/70 dark:border-white/10 px-4 sm:px-6 lg:px-8 flex items-center justify-between">
             <div className="max-w-7xl w-full mx-auto flex items-center justify-between gap-6">
               <div className="inline-flex items-center gap-2.5">
                 <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-rose-500 to-orange-500 text-white flex items-center justify-center shadow-xs">
                   <CalendarDays className="w-4 h-4" />
                 </span>
-                <span className="text-[15px] font-bold tracking-tight text-slate-900">
+                <span className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white">
                   EventFlow
                 </span>
               </div>
               <div className="hidden md:flex items-center gap-2">
-                <div className="h-7 w-20 rounded-full bg-slate-200/70 animate-pulse" />
-                <div className="h-7 w-20 rounded-full bg-slate-100 animate-pulse" />
-                <div className="h-7 w-20 rounded-full bg-slate-100 animate-pulse" />
+                <div className="h-7 w-20 rounded-full bg-slate-200/70 dark:bg-slate-800 animate-pulse" />
+                <div className="h-7 w-20 rounded-full bg-slate-100 dark:bg-slate-800/70 animate-pulse" />
+                <div className="h-7 w-20 rounded-full bg-slate-100 dark:bg-slate-800/70 animate-pulse" />
               </div>
-              <div className="h-8 w-28 rounded-full bg-slate-200/70 animate-pulse" />
+              <div className="h-8 w-28 rounded-full bg-slate-200/70 dark:bg-slate-800 animate-pulse" />
             </div>
           </div>
 
@@ -467,10 +553,10 @@ export default function App() {
                   <CalendarDays className="w-6 h-6" />
                 </div>
               </div>
-              <p className="mt-4 text-sm font-semibold text-slate-800">
+              <p className="mt-4 text-sm font-semibold text-slate-800 dark:text-slate-100">
                 Đang xác thực phiên làm việc...
               </p>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Đồng bộ dữ liệu tài khoản và sự kiện từ Cloud Firestore
               </p>
             </div>
@@ -479,11 +565,11 @@ export default function App() {
               {[0, 1, 2].map((idx) => (
                 <div
                   key={idx}
-                  className="bg-white border border-slate-200/70 rounded-2xl overflow-hidden p-3 space-y-3"
+                  className="bg-white/90 dark:bg-slate-900/75 dark:backdrop-blur-md border border-slate-200/70 dark:border-white/10 rounded-2xl overflow-hidden p-3 space-y-3"
                 >
-                  <div className="aspect-[16/9] rounded-xl bg-slate-100 animate-pulse" />
-                  <div className="h-4 w-3/4 rounded bg-slate-100 animate-pulse" />
-                  <div className="h-3 w-1/2 rounded bg-slate-100 animate-pulse" />
+                  <div className="aspect-[16/9] rounded-xl bg-slate-100 dark:bg-slate-800 animate-pulse" />
+                  <div className="h-4 w-3/4 rounded bg-slate-100 dark:bg-slate-800 animate-pulse" />
+                  <div className="h-3 w-1/2 rounded bg-slate-100 dark:bg-slate-800/80 animate-pulse" />
                 </div>
               ))}
             </div>
@@ -493,6 +579,10 @@ export default function App() {
         <AuthScreen
           mode={authView.mode}
           publicContact={publicContact}
+          theme={theme}
+          ambientEnabled={ambientEnabled}
+          onToggleTheme={handleToggleTheme}
+          onToggleAmbient={handleToggleAmbient}
           onSwitchMode={(nextMode) => openAuthScreen(nextMode)}
           onSuccess={(msg) => {
             triggerPageProgress();
@@ -510,6 +600,10 @@ export default function App() {
           contactInquiries={contactInquiries}
           publicContact={publicContact}
           permissionWarning={permissionWarning}
+          theme={theme}
+          ambientEnabled={ambientEnabled}
+          onToggleTheme={handleToggleTheme}
+          onToggleAmbient={handleToggleAmbient}
           onSwitchToUser={() => navigatePublicPage('discover')}
           onOpenProfileSettings={() => setProfileModalOpen(true)}
           onLogout={handleLogout}
@@ -532,6 +626,10 @@ export default function App() {
           publicContact={publicContact}
           permissionWarning={permissionWarning}
           adminBadgeCount={adminBadgeCount}
+          theme={theme}
+          ambientEnabled={ambientEnabled}
+          onToggleTheme={handleToggleTheme}
+          onToggleAmbient={handleToggleAmbient}
           onNavigatePage={navigatePublicPage}
           onOpenEventDetail={navigateToEventDetail}
           onRequestServiceBooking={handleRequestServiceBooking}
@@ -564,21 +662,23 @@ export default function App() {
         <div
           key={toast.id}
           role="status"
-          className={`fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-5 sm:right-5 z-50 sm:max-w-sm flex items-start gap-3 px-4 py-3 rounded-xl border shadow-lg bg-white animate-ef-toast-in ${
-            toast.type === 'error' ? 'border-rose-200' : 'border-indigo-200'
+          className={`fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-5 sm:right-5 z-50 sm:max-w-sm flex items-start gap-3 px-4 py-3 rounded-xl border shadow-lg bg-white dark:bg-slate-900/95 dark:backdrop-blur-md animate-ef-toast-in ${
+            toast.type === 'error'
+              ? 'border-rose-200 dark:border-rose-500/40'
+              : 'border-indigo-200 dark:border-indigo-500/40'
           }`}
         >
           {toast.type === 'error' ? (
-            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
           ) : (
-            <CheckCircle2 className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
+            <CheckCircle2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
           )}
-          <p className="text-sm font-medium text-slate-800 flex-1">{toast.message}</p>
+          <p className="text-sm font-medium text-slate-800 dark:text-slate-100 flex-1">{toast.message}</p>
           <button
             type="button"
             aria-label="Đóng thông báo"
             onClick={() => setToast(null)}
-            className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer shrink-0"
+            className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

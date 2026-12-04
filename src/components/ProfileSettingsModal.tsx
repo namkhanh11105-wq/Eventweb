@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { changeUserPassword, updateUserProfileInfo } from '../services/dataService';
+import { getUserRoleMeta } from '../utils/formatters';
 import { AnimatedModal } from './MotionPrimitives';
 import type { AppUser } from '../types';
 
@@ -177,17 +178,17 @@ export function ProfileSettingsModal({
       onClose={onClose}
       maxWidthClassName="max-w-xl"
       labelledBy="profile-settings-title"
-      backdropClassName="bg-slate-900/50 backdrop-blur-sm p-3 sm:p-5"
-      panelClassName="bg-white border border-slate-200/90 rounded-2xl w-full max-h-[92vh] overflow-y-auto shadow-2xl"
+      backdropClassName="bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-sm p-3 sm:p-5"
+      panelClassName="bg-white border border-slate-200/90 dark:bg-slate-900/95 dark:border-white/15 dark:text-slate-100 dark:backdrop-blur-xl rounded-2xl w-full max-h-[92vh] overflow-y-auto shadow-2xl"
     >
       {currentUser && (
         <div>
           {/* Sticky Header */}
-          <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-md px-5 sm:px-6 py-4 border-b border-slate-200/80 flex items-center justify-between gap-3">
+          <div className="sticky top-0 z-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-5 sm:px-6 py-4 border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div
                 className={`w-10 h-10 rounded-xl text-sm font-bold flex items-center justify-center shrink-0 ${
-                  isAdmin ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-white'
+                  isAdmin ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-white dark:bg-indigo-500'
                 }`}
               >
                 {initial}
@@ -195,20 +196,20 @@ export function ProfileSettingsModal({
               <div className="min-w-0">
                 <h2
                   id="profile-settings-title"
-                  className="text-base sm:text-lg font-bold text-slate-900 truncate"
+                  className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate"
                 >
                   Cài đặt tài khoản
                 </h2>
-                <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   {isAdmin ? (
                     <>
-                      <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                      <span className="font-medium text-indigo-700">Quản trị viên</span>
+                      <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      <span className="font-medium text-indigo-700 dark:text-indigo-300">Quản trị viên</span>
                     </>
                   ) : (
                     <>
                       <UserIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>Thành viên EventFlow</span>
+                      <span>{getUserRoleMeta(currentUser.role).label}</span>
                     </>
                   )}
                   <span aria-hidden="true">·</span>
@@ -221,7 +222,7 @@ export function ProfileSettingsModal({
               type="button"
               aria-label="Đóng cài đặt tài khoản"
               onClick={onClose}
-              className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+              className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-800 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
@@ -234,12 +235,12 @@ export function ProfileSettingsModal({
                 <div>
                   <h3
                     id="profile-section-info"
-                    className="text-sm font-bold text-slate-900 flex items-center gap-2"
+                    className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2"
                   >
-                    <UserIcon className="w-4 h-4 text-indigo-600" />
+                    <UserIcon className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                     <span>Thông tin cá nhân</span>
                   </h3>
-                  <p className="mt-0.5 text-xs text-slate-500 leading-relaxed">
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                     Họ tên và số điện thoại sẽ được đồng bộ Cloud Firestore và tự động điền sẵn
                     vào các biểu mẫu đăng ký, tổ chức sự kiện và liên hệ.
                   </p>
@@ -249,9 +250,9 @@ export function ProfileSettingsModal({
               {profileError && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 animate-ef-fade-in"
+                  className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 dark:bg-rose-500/15 dark:border-rose-500/35 text-xs text-rose-800 dark:text-rose-200 animate-ef-fade-in"
                 >
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                   <span className="leading-relaxed">{profileError}</span>
                 </div>
               )}
@@ -259,9 +260,9 @@ export function ProfileSettingsModal({
               {profileSuccess && (
                 <div
                   role="status"
-                  className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 animate-ef-fade-in"
+                  className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 dark:bg-emerald-500/15 dark:border-emerald-500/35 text-xs text-emerald-900 dark:text-emerald-200 animate-ef-fade-in"
                 >
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                   <span className="leading-relaxed">{profileSuccess}</span>
                 </div>
               )}
@@ -272,12 +273,12 @@ export function ProfileSettingsModal({
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <label
                       htmlFor="profile-email"
-                      className="block text-xs font-semibold text-slate-700"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
                       Email đăng nhập
                     </label>
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 rounded-full">
-                      <BadgeCheck className="w-3 h-3 text-emerald-600" />
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/80 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-400/30 px-2 py-0.5 rounded-full">
+                      <BadgeCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                       <span>Đã xác nhận</span>
                     </span>
                   </div>
@@ -288,7 +289,7 @@ export function ProfileSettingsModal({
                       type="email"
                       readOnly
                       value={currentUser.email}
-                      className="w-full h-11 pl-10 pr-3.5 text-sm bg-slate-50 border border-slate-200/90 rounded-xl text-slate-500 cursor-not-allowed focus:outline-none"
+                      className="w-full h-11 pl-10 pr-3.5 text-sm bg-slate-50 border border-slate-200/90 dark:bg-slate-950/50 dark:border-white/10 rounded-xl text-slate-500 dark:text-slate-400 cursor-not-allowed focus:outline-none"
                     />
                   </div>
                 </div>
@@ -298,7 +299,7 @@ export function ProfileSettingsModal({
                   <div>
                     <label
                       htmlFor="profile-fullname"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                     >
                       Họ và tên hiển thị <span className="text-rose-500">*</span>
                     </label>
@@ -314,7 +315,7 @@ export function ProfileSettingsModal({
                           setProfileSuccess(null);
                         }}
                         placeholder="Nguyễn Văn An"
-                        className="w-full h-11 pl-10 pr-3.5 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition-colors"
+                        className="w-full h-11 pl-10 pr-3.5 text-sm bg-white border border-slate-200 dark:bg-slate-950/75 dark:border-white/15 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-indigo-400 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition-colors"
                       />
                     </div>
                   </div>
@@ -322,7 +323,7 @@ export function ProfileSettingsModal({
                   <div>
                     <label
                       htmlFor="profile-phone"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                     >
                       Số điện thoại liên hệ
                     </label>
@@ -337,7 +338,7 @@ export function ProfileSettingsModal({
                           setProfileSuccess(null);
                         }}
                         placeholder="0901 234 567"
-                        className="w-full h-11 pl-10 pr-3.5 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 tabular-nums focus:outline-none focus:border-slate-900 transition-colors"
+                        className="w-full h-11 pl-10 pr-3.5 text-sm bg-white border border-slate-200 dark:bg-slate-950/75 dark:border-white/15 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-indigo-400 rounded-xl text-slate-900 placeholder:text-slate-400 tabular-nums focus:outline-none focus:border-slate-900 transition-colors"
                       />
                     </div>
                   </div>
@@ -347,7 +348,7 @@ export function ProfileSettingsModal({
                   <button
                     type="submit"
                     disabled={savingProfile}
-                    className="ef-btn-tactile w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2 text-xs sm:text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                    className="ef-btn-tactile w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2 text-xs sm:text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200 rounded-full cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     {savingProfile ? (
                       <>
@@ -366,19 +367,19 @@ export function ProfileSettingsModal({
             </section>
 
             {/* Hairline Divider */}
-            <div className="border-t border-slate-200/80" />
+            <div className="border-t border-slate-200/80 dark:border-white/10" />
 
             {/* Phần B: Đổi mật khẩu */}
             <section aria-labelledby="profile-section-password" className="space-y-4">
               <div>
                 <h3
                   id="profile-section-password"
-                  className="text-sm font-bold text-slate-900 flex items-center gap-2"
+                  className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2"
                 >
-                  <KeyRound className="w-4 h-4 text-indigo-600" />
+                  <KeyRound className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                   <span>Đổi mật khẩu</span>
                 </h3>
-                <p className="mt-0.5 text-xs text-slate-500 leading-relaxed">
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                   Xác thực lại mật khẩu hiện tại trước khi thiết lập mật khẩu mới (tối thiểu 6
                   ký tự).
                 </p>
@@ -387,9 +388,9 @@ export function ProfileSettingsModal({
               {passwordError && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 animate-ef-fade-in"
+                  className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 dark:bg-rose-500/15 dark:border-rose-500/35 text-xs text-rose-800 dark:text-rose-200 animate-ef-fade-in"
                 >
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                   <span className="leading-relaxed">{passwordError}</span>
                 </div>
               )}
@@ -397,9 +398,9 @@ export function ProfileSettingsModal({
               {passwordSuccess && (
                 <div
                   role="status"
-                  className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 animate-ef-fade-in"
+                  className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 dark:bg-emerald-500/15 dark:border-emerald-500/35 text-xs text-emerald-900 dark:text-emerald-200 animate-ef-fade-in"
                 >
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                   <span className="leading-relaxed">{passwordSuccess}</span>
                 </div>
               )}
@@ -408,7 +409,7 @@ export function ProfileSettingsModal({
                 <div>
                   <label
                     htmlFor="profile-current-pw"
-                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                   >
                     Mật khẩu hiện tại
                   </label>
@@ -424,13 +425,13 @@ export function ProfileSettingsModal({
                         setPasswordSuccess(null);
                       }}
                       placeholder="Nhập mật khẩu hiện tại"
-                      className="w-full h-11 pl-3.5 pr-11 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition-colors"
+                      className="w-full h-11 pl-3.5 pr-11 text-sm bg-white border border-slate-200 dark:bg-slate-950/75 dark:border-white/15 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-indigo-400 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition-colors"
                     />
                     <button
                       type="button"
                       aria-label={showCurrentPw ? 'Ẩn mật khẩu hiện tại' : 'Hiện mật khẩu hiện tại'}
                       onClick={() => setShowCurrentPw((v) => !v)}
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
                     >
                       {showCurrentPw ? (
                         <EyeOff className="w-4 h-4" />
@@ -445,7 +446,7 @@ export function ProfileSettingsModal({
                   <div>
                     <label
                       htmlFor="profile-new-pw"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                     >
                       Mật khẩu mới
                     </label>
@@ -462,13 +463,13 @@ export function ProfileSettingsModal({
                           setPasswordSuccess(null);
                         }}
                         placeholder="Tối thiểu 6 ký tự"
-                        className="w-full h-11 pl-3.5 pr-11 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition-colors"
+                        className="w-full h-11 pl-3.5 pr-11 text-sm bg-white border border-slate-200 dark:bg-slate-950/75 dark:border-white/15 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-indigo-400 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition-colors"
                       />
                       <button
                         type="button"
                         aria-label={showNewPw ? 'Ẩn mật khẩu mới' : 'Hiện mật khẩu mới'}
                         onClick={() => setShowNewPw((v) => !v)}
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
                       >
                         {showNewPw ? (
                           <EyeOff className="w-4 h-4" />
@@ -482,7 +483,7 @@ export function ProfileSettingsModal({
                   <div>
                     <label
                       htmlFor="profile-confirm-pw"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                     >
                       Xác nhận mật khẩu mới
                     </label>
@@ -499,7 +500,7 @@ export function ProfileSettingsModal({
                           setPasswordSuccess(null);
                         }}
                         placeholder="Nhập lại mật khẩu mới"
-                        className="w-full h-11 pl-3.5 pr-11 text-sm bg-white border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition-colors"
+                        className="w-full h-11 pl-3.5 pr-11 text-sm bg-white border border-slate-200 dark:bg-slate-950/75 dark:border-white/15 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-indigo-400 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition-colors"
                       />
                       <button
                         type="button"
@@ -507,7 +508,7 @@ export function ProfileSettingsModal({
                           showConfirmPw ? 'Ẩn xác nhận mật khẩu' : 'Hiện xác nhận mật khẩu'
                         }
                         onClick={() => setShowConfirmPw((v) => !v)}
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
                       >
                         {showConfirmPw ? (
                           <EyeOff className="w-4 h-4" />

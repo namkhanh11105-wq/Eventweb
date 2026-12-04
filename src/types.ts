@@ -1,4 +1,6 @@
-export type UserRole = 'admin' | 'user';
+export type UserRole = 'admin' | 'organizer' | 'attendee' | 'user';
+export type AssignableUserRole = 'attendee' | 'organizer' | 'admin';
+export type UserAccountStatus = 'active' | 'locked';
 
 export interface AppUser {
   uid: string;
@@ -6,8 +8,13 @@ export interface AppUser {
   email: string;
   phone: string;
   role: UserRole;
+  status?: UserAccountStatus;
+  lockedReason?: string;
+  lockedAt?: string;
+  lockedBy?: string;
   organization?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export type EventCategory =

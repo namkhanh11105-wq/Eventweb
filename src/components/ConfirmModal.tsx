@@ -1,8 +1,18 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, HelpCircle, Loader2, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  HelpCircle,
+  Loader2,
+  Lock,
+  ShieldCheck,
+  Trash2,
+  Unlock,
+  X,
+} from 'lucide-react';
 import { AnimatedModal } from './MotionPrimitives';
 
 export type ConfirmModalTone = 'danger' | 'warning' | 'primary';
+export type ConfirmModalIcon = 'default' | 'lock' | 'unlock' | 'shield';
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -11,6 +21,7 @@ interface ConfirmModalProps {
   confirmLabel?: string;
   cancelLabel?: string;
   tone?: ConfirmModalTone;
+  icon?: ConfirmModalIcon;
   loading?: boolean;
   noteLabel?: string;
   notePlaceholder?: string;
@@ -26,6 +37,7 @@ export function ConfirmModal({
   confirmLabel = 'Xác nhận',
   cancelLabel = 'Hủy bỏ',
   tone = 'danger',
+  icon = 'default',
   loading = false,
   noteLabel,
   notePlaceholder,
@@ -43,20 +55,30 @@ export function ConfirmModal({
 
   const iconBgClass =
     tone === 'danger'
-      ? 'bg-rose-50 text-rose-600 border-rose-200/80'
+      ? 'bg-rose-50 text-rose-600 border-rose-200/80 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-400/30'
       : tone === 'warning'
-      ? 'bg-amber-50 text-amber-600 border-amber-200/80'
-      : 'bg-indigo-50 text-indigo-600 border-indigo-200/80';
+      ? 'bg-amber-50 text-amber-600 border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-400/30'
+      : 'bg-indigo-50 text-indigo-600 border-indigo-200/80 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30';
 
   const confirmBtnClass =
     tone === 'danger'
       ? 'bg-rose-600 hover:bg-rose-700 text-white'
       : tone === 'warning'
       ? 'bg-amber-600 hover:bg-amber-700 text-white'
-      : 'bg-slate-950 hover:bg-slate-800 text-white';
+      : 'bg-slate-950 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200';
 
   const Icon =
-    tone === 'danger' ? Trash2 : tone === 'warning' ? AlertTriangle : HelpCircle;
+    icon === 'lock'
+      ? Lock
+      : icon === 'unlock'
+      ? Unlock
+      : icon === 'shield'
+      ? ShieldCheck
+      : tone === 'danger'
+      ? Trash2
+      : tone === 'warning'
+      ? AlertTriangle
+      : HelpCircle;
 
   return (
     <AnimatedModal
@@ -65,8 +87,8 @@ export function ConfirmModal({
         if (!loading) onCancel();
       }}
       maxWidthClassName="max-w-md"
-      backdropClassName="bg-slate-900/50 backdrop-blur-xs p-4"
-      panelClassName="bg-white border border-slate-200/90 rounded-2xl w-full p-5 sm:p-6 shadow-2xl space-y-4"
+      backdropClassName="bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs p-4"
+      panelClassName="bg-white border border-slate-200/90 dark:bg-slate-900/95 dark:border-white/15 dark:text-slate-100 dark:backdrop-blur-xl rounded-2xl w-full p-5 sm:p-6 shadow-2xl space-y-4"
     >
       <div className="flex items-start gap-3.5">
         <div
@@ -77,18 +99,18 @@ export function ConfirmModal({
 
         <div className="flex-1 min-w-0">
           <div className="flex items-start justify-between gap-2">
-            <h2 className="text-base font-bold text-slate-900 leading-snug">{title}</h2>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white leading-snug">{title}</h2>
             <button
               type="button"
               disabled={loading}
               aria-label="Đóng hộp thoại"
               onClick={onCancel}
-              className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-white/10 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
-          <p className="mt-1.5 text-xs sm:text-sm text-slate-600 leading-relaxed">
+          <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
             {description}
           </p>
         </div>
@@ -96,24 +118,24 @@ export function ConfirmModal({
 
       {noteLabel && (
         <div className="space-y-1.5 pt-1">
-          <label className="block text-xs font-semibold text-slate-700">{noteLabel}</label>
+          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">{noteLabel}</label>
           <textarea
             rows={3}
             disabled={loading}
             value={noteValue}
             onChange={(e) => setNoteValue(e.target.value)}
             placeholder={notePlaceholder || 'Nhập ghi chú phản hồi (không bắt buộc)...'}
-            className="w-full px-3.5 py-2 text-xs sm:text-sm bg-slate-50/70 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-slate-900 transition-colors"
+            className="w-full px-3.5 py-2 text-xs sm:text-sm bg-slate-50/70 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-slate-900 dark:bg-slate-950/75 dark:border-white/15 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-950 dark:focus:border-indigo-400 transition-colors"
           />
         </div>
       )}
 
-      <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-slate-100">
+      <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-slate-100 dark:border-white/10">
         <button
           type="button"
           disabled={loading}
           onClick={onCancel}
-          className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+          className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 dark:text-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
         >
           {cancelLabel}
         </button>

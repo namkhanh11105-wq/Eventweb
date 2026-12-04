@@ -27,6 +27,7 @@ import { auth, db, handleFirestoreError, isFirebaseConfigured, OperationType } f
 import { DEFAULT_PUBLIC_CONTACT, generateTicketCode } from '../utils/formatters';
 import type {
   AppUser,
+  AssignableUserRole,
   ContactInquiry,
   ContactInquiryInput,
   ContactInquiryStatus,
@@ -43,6 +44,7 @@ import type {
   RegistrationInput,
   RegistrationItem,
   RegistrationStatus,
+  UserAccountStatus,
   UserRole,
 } from '../types';
 
@@ -55,9 +57,9 @@ function requireFirebase() {
   return { auth, db };
 }
 
-const ADMIN_EMAIL = 'admin@eventflow.vn';
+export const ADMIN_EMAIL = 'admin@eventflow.vn';
 
-function isAdminEmail(email: string): boolean {
+export function isAdminEmail(email: string): boolean {
   return email.trim().toLowerCase() === ADMIN_EMAIL;
 }
 
@@ -65,7 +67,41 @@ function resolveUserRole(email: string, storedRole?: unknown): UserRole {
   if (isAdminEmail(email) || storedRole === 'admin') {
     return 'admin';
   }
+  if (storedRole === 'organizer') {
+    return 'organizer';
+  }
+  if (storedRole === 'attendee') {
+    return 'attendee';
+  }
   return 'user';
+}
+
+function normalizeUserDoc(uid: string, raw: Record<string, unknown>): AppUser {
+  const email = String(raw.email ?? '').trim().toLowerCase();
+  const role = resolveUserRole(email, raw.role);
+  const status: UserAccountStatus =
+    !isAdminEmail(email) && raw.status === 'locked' ? 'locked' : 'active';
+  return {
+    uid: String(raw.uid ?? uid).trim() || uid,
+    fullName: String(raw.fullName ?? '').trim() || email.split('@')[0] || 'Thành viên',
+    email,
+    phone: String(raw.phone ?? '').trim(),
+    role,
+    status,
+    lockedReason: raw.lockedReason ? String(raw.lockedReason).trim() : '',
+    lockedAt: raw.lockedAt ? String(raw.lockedAt) : '',
+    lockedBy: raw.lockedBy ? String(raw.lockedBy) : '',
+    organization: raw.organization ? String(raw.organization).trim() : '',
+    createdAt: String(raw.createdAt ?? new Date().toISOString()),
+    updatedAt: raw.updatedAt ? String(raw.updatedAt) : undefined,
+  };
+}
+
+function buildLockedAccountMessage(reason?: string): string {
+  const cleanReason = String(reason ?? '').trim();
+  return cleanReason
+    ? `Tài khoản của bạn đã bị khóa bởi Quản trị viên. Lý do: ${cleanReason}. Vui lòng liên hệ Ban quản trị để được hỗ trợ.`
+    : 'Tài khoản của bạn hiện đang bị khóa bởi Quản trị viên và không thể truy cập hệ thống. Vui lòng liên hệ Ban quản trị để được hỗ trợ.';
 }
 
 function toSafeIsoDate(
@@ -261,13 +297,22 @@ function mapFirebaseAuthError(err: unknown): string {
   return message || 'Đã xảy ra lỗi xác thực.';
 }
 
-export function subscribeAuthUser(callback: (user: AppUser | null) => void): () => void {
+export function subscribeAuthUser(
+  callback: (user: AppUser | null) => void,
+  onAccountLocked?: (message: string) => void
+): () => void {
   const { auth: firebaseAuth, db: firestore } = requireFirebase();
-  return onAuthStateChanged(firebaseAuth, async (fbUser) => {
+  let unsubUserDoc: (() => void) | null = null;
+
+  const unsubAuth = onAuthStateChanged(firebaseAuth, (fbUser) => {
+    unsubUserDoc?.();
+    unsubUserDoc = null;
+
     if (!fbUser) {
       callback(null);
       return;
     }
+
     const email = (fbUser.email || '').trim().toLowerCase();
     const fallbackRole = resolveUserRole(email);
     const fallbackProfile: AppUser = {
@@ -276,38 +321,61 @@ export function subscribeAuthUser(callback: (user: AppUser | null) => void): () 
       email,
       phone: '',
       role: fallbackRole,
+      status: 'active',
       createdAt: new Date().toISOString(),
     };
-    try {
-      const userRef = doc(firestore, 'users', fbUser.uid);
-      const snap = await getDoc(userRef);
-      if (snap.exists()) {
-        const data = snap.data() as AppUser;
-        const resolvedRole = resolveUserRole(email, data.role);
-        if (isAdminEmail(email) && data.role !== 'admin') {
-          try {
-            await setDoc(userRef, { role: 'admin' }, { merge: true });
-          } catch {
-            // Ignore if rules restrict profile update
+
+    const userRef = doc(firestore, 'users', fbUser.uid);
+    unsubUserDoc = onSnapshot(
+      userRef,
+      async (snap) => {
+        if (snap.exists()) {
+          const normalized = normalizeUserDoc(fbUser.uid, snap.data() as Record<string, unknown>);
+          if (normalized.status === 'locked' && !isAdminEmail(email)) {
+            unsubUserDoc?.();
+            unsubUserDoc = null;
+            try {
+              await signOut(firebaseAuth);
+            } catch {
+              // Ignore signOut error
+            }
+            callback(null);
+            onAccountLocked?.(buildLockedAccountMessage(normalized.lockedReason));
+            return;
           }
+
+          if (isAdminEmail(email) && snap.data()?.role !== 'admin') {
+            try {
+              await setDoc(userRef, { role: 'admin' }, { merge: true });
+            } catch {
+              // Ignore if rules restrict profile update
+            }
+          }
+          callback(normalized);
+        } else {
+          const profile: AppUser = sanitizeForFirestore({
+            ...fallbackProfile,
+            role: fallbackRole,
+            status: 'active',
+          });
+          try {
+            await setDoc(userRef, profile);
+          } catch {
+            // Ignore if Firestore rules restrict profile auto-write
+          }
+          callback(profile);
         }
-        callback({
-          ...data,
-          role: resolvedRole,
-        });
-      } else {
-        const profile: AppUser = sanitizeForFirestore({ ...fallbackProfile, role: fallbackRole });
-        try {
-          await setDoc(userRef, profile);
-        } catch {
-          // Ignore if Firestore rules restrict profile auto-write
-        }
-        callback(profile);
+      },
+      () => {
+        callback(fallbackProfile);
       }
-    } catch {
-      callback(fallbackProfile);
-    }
+    );
   });
+
+  return () => {
+    unsubUserDoc?.();
+    unsubAuth();
+  };
 }
 
 export async function registerAccount(params: {
@@ -334,13 +402,14 @@ export async function registerAccount(params: {
     } catch {
       // Non-fatal if displayName update fails silently
     }
-    const role: UserRole = isAdminEmail(email) ? 'admin' : 'user';
+    const role: UserRole = isAdminEmail(email) ? 'admin' : 'attendee';
     const profile: AppUser = {
       uid: cred.user.uid,
       fullName,
       email,
       phone,
       role,
+      status: 'active',
       ...(organization ? { organization } : {}),
       createdAt: new Date().toISOString(),
     };
@@ -371,37 +440,56 @@ export async function loginAccount(emailInput: string, password: string): Promis
       email,
       phone: '',
       role: fallbackRole,
+      status: 'active',
       createdAt: new Date().toISOString(),
     };
+
+    const userRef = doc(firestore, 'users', cred.user.uid);
+    let userSnap;
     try {
-      const userRef = doc(firestore, 'users', cred.user.uid);
-      const userSnap = await getDoc(userRef);
-      if (userSnap.exists()) {
-        const data = userSnap.data() as AppUser;
-        const resolvedRole = resolveUserRole(email, data.role);
-        if (isAdminEmail(email) && data.role !== 'admin') {
-          try {
-            await setDoc(userRef, { role: 'admin' }, { merge: true });
-          } catch {
-            // Ignore
-          }
-        }
-        return {
-          ...data,
-          role: resolvedRole,
-        };
-      }
-      const profile: AppUser = sanitizeForFirestore({ ...fallbackProfile, role: fallbackRole });
-      try {
-        await setDoc(userRef, profile);
-      } catch {
-        // Ignore
-      }
-      return profile;
+      userSnap = await getDoc(userRef);
     } catch {
       return fallbackProfile;
     }
+
+    if (userSnap.exists()) {
+      const normalized = normalizeUserDoc(
+        cred.user.uid,
+        userSnap.data() as Record<string, unknown>
+      );
+      if (normalized.status === 'locked' && !isAdminEmail(email)) {
+        try {
+          await signOut(firebaseAuth);
+        } catch {
+          // Ignore signOut error
+        }
+        throw new Error(buildLockedAccountMessage(normalized.lockedReason));
+      }
+      if (isAdminEmail(email) && userSnap.data()?.role !== 'admin') {
+        try {
+          await setDoc(userRef, { role: 'admin' }, { merge: true });
+        } catch {
+          // Ignore
+        }
+      }
+      return normalized;
+    }
+
+    const profile: AppUser = sanitizeForFirestore({
+      ...fallbackProfile,
+      role: fallbackRole,
+      status: 'active',
+    });
+    try {
+      await setDoc(userRef, profile);
+    } catch {
+      // Ignore
+    }
+    return profile;
   } catch (err) {
+    if (err instanceof Error && err.message.includes('đã bị khóa')) {
+      throw err;
+    }
     throw new Error(mapFirebaseAuthError(err));
   }
 }
@@ -688,7 +776,9 @@ export function subscribeUsers(
   return onSnapshot(
     q,
     (snapshot) => {
-      const list = snapshot.docs.map((d) => d.data() as AppUser);
+      const list = snapshot.docs.map((d) =>
+        normalizeUserDoc(d.id, d.data() as Record<string, unknown>)
+      );
       callback(list);
     },
     (err) => {
@@ -698,6 +788,113 @@ export function subscribeUsers(
       callback([]);
     }
   );
+}
+
+export async function updateUserRole(params: {
+  uid: string;
+  role: AssignableUserRole;
+  actorUid?: string;
+}): Promise<void> {
+  const { db: firestore } = requireFirebase();
+  const uid = String(params.uid ?? '').trim();
+  if (!uid) {
+    throw new Error('Thiếu mã định danh tài khoản.');
+  }
+  const userRef = doc(firestore, 'users', uid);
+
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      throw new Error('Tài khoản người dùng không tồn tại trên Firestore.');
+    }
+    const current = normalizeUserDoc(uid, snap.data() as Record<string, unknown>);
+    if (isAdminEmail(current.email) && params.role !== 'admin') {
+      throw new Error('Không thể hạ quyền tài khoản Quản trị viên gốc của hệ thống.');
+    }
+    if (params.actorUid && params.actorUid === uid && params.role !== 'admin') {
+      throw new Error('Bạn không thể tự hạ quyền Quản trị viên của chính mình.');
+    }
+
+    await updateDoc(
+      userRef,
+      sanitizeForFirestore({
+        role: params.role,
+        updatedAt: new Date().toISOString(),
+      })
+    );
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('không tồn tại') ||
+        err.message.includes('Quản trị viên gốc') ||
+        err.message.includes('chính mình'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    throw err;
+  }
+}
+
+export async function updateUserAccountStatus(params: {
+  uid: string;
+  status: UserAccountStatus;
+  reason?: string;
+  actorUid?: string;
+}): Promise<void> {
+  const { db: firestore } = requireFirebase();
+  const uid = String(params.uid ?? '').trim();
+  if (!uid) {
+    throw new Error('Thiếu mã định danh tài khoản.');
+  }
+  const userRef = doc(firestore, 'users', uid);
+  const nowIso = new Date().toISOString();
+
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      throw new Error('Tài khoản người dùng không tồn tại trên Firestore.');
+    }
+    const current = normalizeUserDoc(uid, snap.data() as Record<string, unknown>);
+    if (params.status === 'locked') {
+      if (isAdminEmail(current.email)) {
+        throw new Error('Không thể khóa tài khoản Quản trị viên gốc của hệ thống.');
+      }
+      if (params.actorUid && params.actorUid === uid) {
+        throw new Error('Bạn không thể tự khóa tài khoản đang đăng nhập của chính mình.');
+      }
+    }
+
+    const updates =
+      params.status === 'locked'
+        ? {
+            status: 'locked' as UserAccountStatus,
+            lockedReason: String(params.reason ?? '').trim(),
+            lockedAt: nowIso,
+            lockedBy: String(params.actorUid ?? '').trim(),
+            updatedAt: nowIso,
+          }
+        : {
+            status: 'active' as UserAccountStatus,
+            lockedReason: '',
+            lockedAt: '',
+            lockedBy: '',
+            updatedAt: nowIso,
+          };
+
+    await updateDoc(userRef, sanitizeForFirestore(updates));
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('không tồn tại') ||
+        err.message.includes('Quản trị viên gốc') ||
+        err.message.includes('chính mình'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    throw err;
+  }
 }
 
 export function subscribeFeedbacks(

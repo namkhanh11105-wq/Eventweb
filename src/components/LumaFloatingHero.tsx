@@ -145,20 +145,20 @@ export function LumaFloatingHero({
       ref={heroRef}
       onMouseMove={handleHeroMouseMove}
       onMouseLeave={handleHeroMouseLeave}
-      className="relative overflow-hidden rounded-3xl border border-slate-200/80 bg-white px-4 py-10 sm:px-8 sm:py-16 lg:flex lg:min-h-[540px] xl:min-h-[560px] lg:flex-col lg:items-center lg:justify-center lg:px-10 lg:py-20"
+      className="relative overflow-hidden rounded-3xl border border-slate-200/80 bg-white dark:border-white/15 dark:bg-slate-900/55 dark:backdrop-blur-xl px-4 py-10 sm:px-8 sm:py-16 lg:flex lg:min-h-[540px] xl:min-h-[560px] lg:flex-col lg:items-center lg:justify-center lg:px-10 lg:py-20"
     >
-      {/* Soft Luma-inspired Warm Ambient Radial Glows */}
+      {/* Soft Luma-inspired Warm Ambient Radial Glows (Light) + Aurora Nebula Glows (Dark) */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-28 left-1/2 h-80 w-[42rem] -translate-x-1/2 rounded-full bg-gradient-to-r from-rose-200/45 via-orange-200/45 to-amber-100/40 blur-3xl"
+        className="pointer-events-none absolute -top-28 left-1/2 h-80 w-[42rem] -translate-x-1/2 rounded-full bg-gradient-to-r from-rose-200/45 via-orange-200/45 to-amber-100/40 dark:from-indigo-500/20 dark:via-purple-500/20 dark:to-rose-500/15 blur-3xl"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-24 left-12 h-64 w-64 rounded-full bg-indigo-100/50 blur-3xl"
+        className="pointer-events-none absolute -bottom-24 left-12 h-64 w-64 rounded-full bg-indigo-100/50 dark:bg-sky-500/15 blur-3xl"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-24 right-12 h-64 w-64 rounded-full bg-rose-100/45 blur-3xl"
+        className="pointer-events-none absolute -bottom-24 right-12 h-64 w-64 rounded-full bg-rose-100/45 dark:bg-fuchsia-500/15 blur-3xl"
       />
 
       {/* Desktop 4-Corner Multi-Layer 3D Parallax Floating Cards */}
@@ -190,9 +190,9 @@ export function LumaFloatingHero({
                     animationDelay: `${card.delayMs}ms`,
                   } as CSSProperties
                 }
-                className={`ef-floating-card ${card.floatClass} ${card.sizeClass} rounded-2xl border border-white/90 bg-white/95 p-2 text-left shadow-[0_18px_38px_-14px_rgba(15,23,42,0.15)] ring-1 ring-slate-900/5 backdrop-blur-md cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600`}
+                className={`ef-floating-card ${card.floatClass} ${card.sizeClass} rounded-2xl border border-white/90 bg-white/95 dark:border-white/15 dark:bg-slate-900/85 p-2 text-left shadow-[0_18px_38px_-14px_rgba(15,23,42,0.15)] dark:shadow-[0_18px_38px_-14px_rgba(2,6,23,0.65)] ring-1 ring-slate-900/5 dark:ring-white/10 backdrop-blur-md cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600`}
               >
-                <div className="aspect-[16/10] w-full overflow-hidden rounded-xl bg-slate-100">
+                <div className="aspect-[16/10] w-full overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800">
                   <EventBanner
                     src={matchedEvent?.bannerUrl || card.imageUrl}
                     category={matchedEvent?.category || card.matchCategory}
@@ -201,12 +201,12 @@ export function LumaFloatingHero({
                   />
                 </div>
                 <div className="px-1.5 pb-0.5 pt-2">
-                  <div className="truncate text-xs font-bold text-slate-900">{displayTitle}</div>
-                  <div className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-slate-500">
+                  <div className="truncate text-xs font-bold text-slate-900 dark:text-white">{displayTitle}</div>
+                  <div className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-slate-500 dark:text-slate-400">
                     {matchedEvent ? (
-                      <MapPin className="h-3 w-3 shrink-0 text-rose-500" />
+                      <MapPin className="h-3 w-3 shrink-0 text-rose-500 dark:text-rose-400" />
                     ) : (
-                      <Calendar className="h-3 w-3 shrink-0 text-orange-500" />
+                      <Calendar className="h-3 w-3 shrink-0 text-orange-500 dark:text-amber-400" />
                     )}
                     <span className="truncate">{displaySub}</span>
                   </div>
@@ -219,8 +219,8 @@ export function LumaFloatingHero({
 
       {/* Centered Luma Hero Copy & Primary Actions (Safe Zone away from corner cards) */}
       <div className="relative z-20 mx-auto max-w-2xl text-center lg:px-14 xl:px-10">
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-orange-200/70 bg-orange-50/80 px-3 py-1 text-[11px] sm:text-xs font-semibold text-orange-700 animate-ef-fade-up">
-          <Sparkles className="h-3.5 w-3.5 text-rose-500 shrink-0" />
+        <div className="inline-flex items-center gap-1.5 rounded-full border border-orange-200/70 bg-orange-50/80 dark:border-indigo-400/30 dark:bg-indigo-500/15 px-3 py-1 text-[11px] sm:text-xs font-semibold text-orange-700 dark:text-indigo-200 animate-ef-fade-up">
+          <Sparkles className="h-3.5 w-3.5 text-rose-500 dark:text-indigo-300 shrink-0" />
           <span>EventFlow · Trải nghiệm sự kiện sống động</span>
         </div>
 
@@ -228,14 +228,14 @@ export function LumaFloatingHero({
           className="mt-4 sm:mt-5 text-[1.95rem] font-bold tracking-tight text-balance leading-[1.15] sm:text-5xl lg:text-[3.35rem] animate-ef-fade-up"
           style={{ animationDelay: '70ms' }}
         >
-          <span className="block text-slate-900">Sự kiện tuyệt vời</span>
-          <span className="mt-1 block bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 bg-clip-text text-transparent">
+          <span className="block text-slate-900 dark:text-white">Sự kiện tuyệt vời</span>
+          <span className="mt-1 block bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 dark:from-sky-300 dark:via-indigo-300 dark:to-fuchsia-300 bg-clip-text text-transparent">
             bắt đầu từ đây
           </span>
         </h1>
 
         <p
-          className="mx-auto mt-3.5 sm:mt-4 max-w-md text-xs sm:text-[15px] leading-relaxed text-slate-500 animate-ef-fade-up"
+          className="mx-auto mt-3.5 sm:mt-4 max-w-md text-xs sm:text-[15px] leading-relaxed text-slate-500 dark:text-slate-300 animate-ef-fade-up"
           style={{ animationDelay: '130ms' }}
         >
           Khởi tạo trang sự kiện truyền cảm hứng, điều phối dịch vụ trọn gói, quản lý khách mời
@@ -249,7 +249,7 @@ export function LumaFloatingHero({
           <button
             type="button"
             onClick={onCreateFirstEvent}
-            className="ef-btn-tactile w-full sm:w-auto inline-flex h-11 sm:h-12 items-center justify-center gap-2 rounded-full bg-slate-950 px-6 sm:px-7 text-sm font-semibold text-white shadow-[0_14px_30px_-10px_rgba(15,23,42,0.45)] hover:-translate-y-0.5 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            className="ef-btn-tactile w-full sm:w-auto inline-flex h-11 sm:h-12 items-center justify-center gap-2 rounded-full bg-slate-950 px-6 sm:px-7 text-sm font-semibold text-white shadow-[0_14px_30px_-10px_rgba(15,23,42,0.45)] hover:-translate-y-0.5 hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200 dark:shadow-[0_14px_30px_-10px_rgba(99,102,241,0.35)] cursor-pointer whitespace-nowrap"
           >
             <span>Tạo sự kiện đầu tiên của bạn</span>
           </button>
@@ -257,7 +257,7 @@ export function LumaFloatingHero({
           <button
             type="button"
             onClick={onExploreEvents}
-            className="w-full sm:w-auto group inline-flex h-11 sm:h-12 items-center justify-center gap-1.5 rounded-full border border-slate-200 sm:border-transparent bg-slate-50/80 sm:bg-transparent px-4 text-sm font-semibold text-slate-700 transition-colors hover:text-slate-950 cursor-pointer whitespace-nowrap"
+            className="w-full sm:w-auto group inline-flex h-11 sm:h-12 items-center justify-center gap-1.5 rounded-full border border-slate-200 sm:border-transparent bg-slate-50/80 sm:bg-transparent dark:border-white/15 sm:dark:border-transparent dark:bg-white/5 sm:dark:bg-transparent px-4 text-sm font-semibold text-slate-700 hover:text-slate-950 dark:text-slate-200 dark:hover:text-white transition-colors cursor-pointer whitespace-nowrap"
           >
             <span>Khám phá sự kiện</span>
             <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-1" />
@@ -278,11 +278,11 @@ export function LumaFloatingHero({
               key={card.id}
               type="button"
               onClick={() => onSelectCard(card.matchCategory)}
-              className={`rounded-2xl border border-slate-200/85 bg-white/95 p-1.5 text-left shadow-sm transition-transform active:scale-[0.98] cursor-pointer ${
+              className={`rounded-2xl border border-slate-200/85 bg-white/95 dark:border-white/15 dark:bg-slate-900/80 p-1.5 text-left shadow-sm transition-transform active:scale-[0.98] cursor-pointer ${
                 idx >= 2 ? 'hidden sm:block' : ''
               }`}
             >
-              <div className="aspect-[16/10] w-full overflow-hidden rounded-xl bg-slate-100">
+              <div className="aspect-[16/10] w-full overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800">
                 <EventBanner
                   src={matchedEvent?.bannerUrl || card.imageUrl}
                   category={matchedEvent?.category || card.matchCategory}
@@ -291,8 +291,8 @@ export function LumaFloatingHero({
                 />
               </div>
               <div className="px-1.5 pb-1 pt-2">
-                <div className="truncate text-xs font-bold text-slate-900">{displayTitle}</div>
-                <div className="truncate text-[11px] text-slate-500">{displaySub}</div>
+                <div className="truncate text-xs font-bold text-slate-900 dark:text-white">{displayTitle}</div>
+                <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">{displaySub}</div>
               </div>
             </button>
           );

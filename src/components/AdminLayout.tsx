@@ -8,10 +8,13 @@ import {
   Check,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Copy,
   Download,
   Edit3,
   ExternalLink,
+  Eye,
+  Filter,
   Globe,
   HelpCircle,
   LayoutDashboard,
@@ -24,12 +27,15 @@ import {
   Phone,
   Plus,
   QrCode,
+  RotateCcw,
   Save,
   Search,
   Settings,
   ShieldCheck,
   Sparkles,
+  Ticket,
   Trash2,
+  Unlock,
   UserCheck,
   UserPlus,
   Users,
@@ -53,19 +59,24 @@ import {
   createEvent,
   deleteEvent,
   duplicateEvent,
+  isAdminEmail,
   updateContactInquiryStatus,
   updateEvent,
   updateEventInvitedGuests,
   updateEventServices,
   updatePublicContact,
   updateRegistrationStatus,
+  updateUserAccountStatus,
+  updateUserRole,
 } from '../services/dataService';
 import { AccountMenuDropdown } from './AccountMenuDropdown';
+import type { AppTheme } from './AmbientBackground';
 import { ConfirmModal } from './ConfirmModal';
 import { EventBanner } from './EventBanner';
 import { EventGallerySection } from './EventGalleryLightbox';
 import { EventGalleryPicker } from './EventGalleryPicker';
 import { EventImagePicker } from './EventImagePicker';
+import { ThemeControls } from './ThemeControls';
 import {
   AnimatedModal,
   AnimatedNumber,
@@ -83,19 +94,25 @@ import {
   formatDateTimeVN,
   formatShortDateVN,
   getEventCategoryMeta,
+  getUserRoleMeta,
+  getUserStatusMeta,
   GUEST_RSVP_META,
   GUEST_TYPE_OPTIONS,
   matchesEventCategoryFilter,
   normalizeEventCategory,
+  normalizeUserRole,
+  normalizeUserStatus,
   PLANNING_STATUS_META,
   REGISTRATION_STATUS_META,
   SERVICE_STATUS_META,
   STANDARD_EVENT_CATEGORIES,
   SYSTEM_SERVICE_CATALOG,
   toDatetimeLocalValue,
+  USER_ROLE_OPTIONS,
 } from '../utils/formatters';
 import type {
   AppUser,
+  AssignableUserRole,
   ContactInquiry,
   ContactInquiryStatus,
   EventCategory,
@@ -111,6 +128,7 @@ import type {
   RegistrationItem,
   RegistrationStatus,
   ServiceRequestStatus,
+  UserAccountStatus,
 } from '../types';
 
 type AdminSection = 'overview' | 'events' | 'registrations' | 'users' | 'contact';
@@ -125,6 +143,10 @@ interface AdminLayoutProps {
   contactInquiries?: ContactInquiry[];
   publicContact: PublicContactInfo;
   permissionWarning?: string | null;
+  theme?: AppTheme;
+  ambientEnabled?: boolean;
+  onToggleTheme?: () => void;
+  onToggleAmbient?: () => void;
   onSwitchToUser: () => void;
   onOpenProfileSettings: () => void;
   onLogout: () => void;
@@ -191,11 +213,16 @@ export function AdminLayout({
   contactInquiries = [],
   publicContact,
   permissionWarning,
+  theme = 'light',
+  ambientEnabled = true,
+  onToggleTheme,
+  onToggleAmbient,
   onSwitchToUser,
   onOpenProfileSettings,
   onLogout,
   onNotify,
 }: AdminLayoutProps) {
+  const isDark = theme === 'dark';
   const [section, setSection] = useState<AdminSection>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isAdminTransitioningOut, setIsAdminTransitioningOut] = useState(false);
@@ -312,6 +339,22 @@ export function AdminLayout({
   const [savingEvent, setSavingEvent] = useState(false);
   const [deleteConfirmEvent, setDeleteConfirmEvent] = useState<EventItem | null>(null);
   const [rejectConfirmEvent, setRejectConfirmEvent] = useState<EventItem | null>(null);
+
+  // User management filters, detail modal & role/lock confirmation states
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'all' | AssignableUserRole>('all');
+  const [userStatusFilter, setUserStatusFilter] = useState<'all' | UserAccountStatus>('all');
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [pendingRoleChange, setPendingRoleChange] = useState<{
+    user: AppUser;
+    nextRole: AssignableUserRole;
+  } | null>(null);
+  const [savingUserRole, setSavingUserRole] = useState(false);
+  const [pendingLockToggle, setPendingLockToggle] = useState<{
+    user: AppUser;
+    nextStatus: UserAccountStatus;
+  } | null>(null);
+  const [savingUserStatus, setSavingUserStatus] = useState(false);
 
   const workspaceEvent = useMemo(
     () => events.find((e) => e.id === workspaceEventId) || null,
@@ -454,6 +497,66 @@ export function AdminLayout({
     if (guestFilterType === 'all') return workspaceEvent.invitedGuests;
     return workspaceEvent.invitedGuests.filter((g) => g.guestType === guestFilterType);
   }, [workspaceEvent, guestFilterType]);
+
+  const userStats = useMemo(() => {
+    let activeCount = 0;
+    let lockedCount = 0;
+    let organizerCount = 0;
+    let adminCount = 0;
+    for (const u of users) {
+      if (normalizeUserStatus(u.status) === 'locked') lockedCount += 1;
+      else activeCount += 1;
+      const role = normalizeUserRole(u.role);
+      if (role === 'admin') adminCount += 1;
+      else if (role === 'organizer') organizerCount += 1;
+    }
+    return { activeCount, lockedCount, organizerCount, adminCount };
+  }, [users]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return users.filter((u) => {
+      if (userRoleFilter !== 'all' && normalizeUserRole(u.role) !== userRoleFilter) {
+        return false;
+      }
+      if (userStatusFilter !== 'all' && normalizeUserStatus(u.status) !== userStatusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        u.fullName.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        (u.phone || '').toLowerCase().includes(q) ||
+        (u.organization || '').toLowerCase().includes(q)
+      );
+    });
+  }, [users, userSearch, userRoleFilter, userStatusFilter]);
+
+  const selectedUserDetail = useMemo(
+    () => users.find((u) => u.uid === selectedUserId) || null,
+    [users, selectedUserId]
+  );
+
+  const selectedUserActivity = useMemo(() => {
+    if (!selectedUserDetail) {
+      return {
+        createdEvents: [] as EventItem[],
+        bookedTickets: [] as RegistrationItem[],
+      };
+    }
+    const emailLower = selectedUserDetail.email.trim().toLowerCase();
+    const createdEvents = events.filter(
+      (ev) =>
+        ev.clientUserId === selectedUserDetail.uid ||
+        (emailLower && ev.clientEmail?.trim().toLowerCase() === emailLower)
+    );
+    const bookedTickets = registrations.filter(
+      (reg) =>
+        reg.userId === selectedUserDetail.uid ||
+        (emailLower && reg.guestEmail?.trim().toLowerCase() === emailLower)
+    );
+    return { createdEvents, bookedTickets };
+  }, [selectedUserDetail, events, registrations]);
 
   function openCreateModal() {
     const start = new Date();
@@ -949,6 +1052,96 @@ export function AdminLayout({
     }
   }
 
+  function requestUserRoleChange(user: AppUser, nextRole: AssignableUserRole) {
+    const currentNormalized = normalizeUserRole(user.role);
+    if (nextRole === currentNormalized) return;
+    if (isAdminEmail(user.email) && nextRole !== 'admin') {
+      onNotify('Không thể thay đổi vai trò của tài khoản Quản trị viên gốc.', 'error');
+      return;
+    }
+    if (user.uid === currentUser.uid && nextRole !== 'admin') {
+      onNotify('Bạn không thể tự hạ quyền Quản trị viên của chính mình.', 'error');
+      return;
+    }
+    setPendingRoleChange({ user, nextRole });
+  }
+
+  async function handleConfirmUserRoleChange() {
+    if (!pendingRoleChange || savingUserRole) return;
+    const { user, nextRole } = pendingRoleChange;
+    setSavingUserRole(true);
+    try {
+      await updateUserRole({
+        uid: user.uid,
+        role: nextRole,
+        actorUid: currentUser.uid,
+      });
+      onNotify(
+        `Đã cập nhật vai trò của ${user.fullName} thành "${getUserRoleMeta(nextRole).label}".`
+      );
+      setPendingRoleChange(null);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Không thể phân quyền tài khoản.',
+        'error'
+      );
+    } finally {
+      setSavingUserRole(false);
+    }
+  }
+
+  function requestUserLockToggle(user: AppUser) {
+    const currentStatus = normalizeUserStatus(user.status);
+    const nextStatus: UserAccountStatus = currentStatus === 'locked' ? 'active' : 'locked';
+    if (nextStatus === 'locked') {
+      if (isAdminEmail(user.email)) {
+        onNotify('Không thể khóa tài khoản Quản trị viên gốc của hệ thống.', 'error');
+        return;
+      }
+      if (user.uid === currentUser.uid) {
+        onNotify('Bạn không thể tự khóa tài khoản Quản trị viên đang đăng nhập.', 'error');
+        return;
+      }
+    }
+    setPendingLockToggle({ user, nextStatus });
+  }
+
+  async function handleConfirmUserLockToggle(noteValue?: string) {
+    if (!pendingLockToggle || savingUserStatus) return;
+    const { user, nextStatus } = pendingLockToggle;
+    setSavingUserStatus(true);
+    try {
+      await updateUserAccountStatus({
+        uid: user.uid,
+        status: nextStatus,
+        reason: nextStatus === 'locked' ? noteValue : undefined,
+        actorUid: currentUser.uid,
+      });
+      onNotify(
+        nextStatus === 'locked'
+          ? `Đã khóa tài khoản ${user.fullName} (${user.email}).`
+          : `Đã mở khóa tài khoản ${user.fullName} (${user.email}).`
+      );
+      setPendingLockToggle(null);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Không thể cập nhật trạng thái tài khoản.',
+        'error'
+      );
+    } finally {
+      setSavingUserStatus(false);
+    }
+  }
+
+  function openUserEventWorkspace(ev: EventItem) {
+    setSelectedUserId(null);
+    runAdminTransition(() => {
+      setSection('events');
+      setWorkspaceEventId(ev.id);
+      setWorkspaceTab('services');
+    });
+  }
+
   const totalAdminAttentionCount = stats.pendingReviewCount + stats.newInquiriesCount;
 
   const navItems: { key: AdminSection; label: string; icon: typeof LayoutDashboard; badge?: number }[] = [
@@ -991,10 +1184,10 @@ export function AdminLayout({
   const adminViewKey = `${section}-${workspaceEvent ? workspaceEvent.id : 'list'}`;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-slate-50 dark:bg-transparent flex">
       <div
         aria-hidden="true"
-        className={`fixed inset-0 z-40 bg-slate-900/45 backdrop-blur-sm lg:hidden transition-opacity duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+        className={`fixed inset-0 z-40 bg-slate-900/45 dark:bg-slate-950/70 backdrop-blur-sm lg:hidden transition-opacity duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
           sidebarOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
         onClick={() => setSidebarOpen(false)}
@@ -1002,20 +1195,20 @@ export function AdminLayout({
 
       {/* Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white dark:bg-slate-950/90 dark:backdrop-blur-2xl border-r border-slate-200 dark:border-white/10 flex flex-col justify-between transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:static lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div>
-          <div className="h-16 px-6 border-b border-slate-200 flex items-center justify-between">
-            <span className="text-lg font-bold tracking-tight text-slate-900">
+          <div className="h-16 px-6 border-b border-slate-200 dark:border-white/10 flex items-center justify-between">
+            <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
               EventFlow Admin
             </span>
             <button
               type="button"
               aria-label="Đóng thanh bên"
               onClick={() => setSidebarOpen(false)}
-              className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+              className="lg:hidden p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1025,7 +1218,7 @@ export function AdminLayout({
             <div ref={sidebarNavRef} className="relative space-y-1">
               <span
                 aria-hidden="true"
-                className="ef-sliding-pill pointer-events-none absolute top-0 left-0 rounded-lg bg-indigo-50 border border-indigo-200/70 transition-[transform,width,height,opacity] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                className="ef-sliding-pill pointer-events-none absolute top-0 left-0 rounded-lg bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200/70 dark:border-indigo-400/35 transition-[transform,width,height,opacity] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                 style={{
                   width: `${sidebarNavPill.width}px`,
                   height: `${sidebarNavPill.height}px`,
@@ -1057,8 +1250,8 @@ export function AdminLayout({
                     }}
                     className={`relative z-10 w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                       active
-                        ? 'text-indigo-700 font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'text-indigo-700 dark:text-indigo-200 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     <span className="flex items-center gap-3">
@@ -1077,19 +1270,33 @@ export function AdminLayout({
           </nav>
         </div>
 
-        <div className="p-4 border-t border-slate-200 space-y-2">
+        <div className="p-4 border-t border-slate-200 dark:border-white/10 space-y-2">
+          {onToggleTheme && onToggleAmbient && (
+            <div className="sm:hidden pb-1">
+              <ThemeControls
+                theme={theme}
+                ambientEnabled={ambientEnabled}
+                onToggleTheme={onToggleTheme}
+                onToggleAmbient={onToggleAmbient}
+                variant="drawer"
+              />
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => {
               setSidebarOpen(false);
               onOpenProfileSettings();
             }}
-            className="w-full text-left px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="w-full text-left px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900/80 border border-transparent dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
           >
-            <div className="text-xs font-semibold text-slate-900 truncate">
+            <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
               {currentUser.fullName}
             </div>
-            <div className="text-xs text-slate-500 truncate">{currentUser.email}</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {currentUser.email}
+            </div>
           </button>
 
           <button
@@ -1098,7 +1305,7 @@ export function AdminLayout({
               setSidebarOpen(false);
               onOpenProfileSettings();
             }}
-            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             <Settings className="w-3.5 h-3.5 shrink-0" />
             <span>Cài đặt tài khoản</span>
@@ -1107,7 +1314,7 @@ export function AdminLayout({
           <button
             type="button"
             onClick={onSwitchToUser}
-            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             <ExternalLink className="w-3.5 h-3.5 shrink-0" />
             <span>Xem trang giới thiệu công khai</span>
@@ -1116,7 +1323,7 @@ export function AdminLayout({
           <button
             type="button"
             onClick={onLogout}
-            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-rose-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-rose-500/15 hover:text-rose-700 dark:hover:text-rose-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5 shrink-0" />
             <span>Đăng xuất</span>
@@ -1126,35 +1333,47 @@ export function AdminLayout({
 
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-16 bg-white/95 dark:bg-slate-950/75 backdrop-blur-md border-b border-slate-200 dark:border-white/10 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               aria-label="Mở menu quản trị"
               onClick={() => setSidebarOpen(true)}
-              className="relative lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+              className="relative lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
             >
               <Menu className="w-5 h-5" />
               {totalAdminAttentionCount > 0 && (
                 <span
                   aria-label={`${totalAdminAttentionCount} mục cần xử lý`}
-                  className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center text-[10px] font-bold text-white bg-rose-500 rounded-full ring-2 ring-white tabular-nums"
+                  className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center text-[10px] font-bold text-white bg-rose-500 rounded-full ring-2 ring-white dark:ring-slate-950 tabular-nums"
                 >
                   {totalAdminAttentionCount > 99 ? '99+' : totalAdminAttentionCount}
                 </span>
               )}
             </button>
             <div className="min-w-0">
-              <div className="text-xs text-slate-500 hidden sm:block">
+              <div className="text-xs text-slate-500 dark:text-slate-400 hidden sm:block">
                 Quản trị viên / {SECTION_TITLES[section]}
               </div>
-              <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
                 {headerTitle}
               </h1>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {onToggleTheme && onToggleAmbient && (
+              <div className="hidden sm:block">
+                <ThemeControls
+                  theme={theme}
+                  ambientEnabled={ambientEnabled}
+                  onToggleTheme={onToggleTheme}
+                  onToggleAmbient={onToggleAmbient}
+                  variant="navbar"
+                />
+              </div>
+            )}
+
             <div className="hidden sm:block">
               <AccountMenuDropdown
                 currentUser={currentUser}
@@ -1188,12 +1407,12 @@ export function AdminLayout({
           {permissionWarning && (
             <div
               role="alert"
-              className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3.5 text-sm text-amber-900"
+              className="rounded-xl border border-amber-200 dark:border-amber-400/30 bg-amber-50 dark:bg-amber-500/15 px-4 py-3.5 text-sm text-amber-900 dark:text-amber-200"
             >
               <p className="font-semibold">
                 Cloud Firestore đang từ chối quyền truy cập ({permissionWarning})
               </p>
-              <p className="mt-1 text-xs text-amber-800 leading-relaxed">
+              <p className="mt-1 text-xs text-amber-800 dark:text-amber-200/90 leading-relaxed">
                 Hãy mở Firebase Console của dự án <strong>quan-ly-su-kien-86a89</strong> →{' '}
                 <strong>Firestore Database → Rules</strong> và cập nhật rules cho phép đọc/ghi các
                 collection <code>events</code>, <code>users</code>, <code>registrations</code>,{' '}
@@ -1215,14 +1434,14 @@ export function AdminLayout({
             <div className="space-y-6">
               {/* Alert banner if pending event organization requests exist */}
               {stats.pendingReviewCount > 0 && (
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="rounded-xl border border-indigo-200 dark:border-indigo-400/30 bg-indigo-50/70 dark:bg-indigo-500/15 dark:backdrop-blur-md p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-3">
-                    <ClipboardList className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
+                    <ClipboardList className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
                     <div>
-                      <p className="text-sm font-bold text-slate-900">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">
                         Có {stats.pendingReviewCount} yêu cầu tổ chức sự kiện mới đang chờ duyệt
                       </p>
-                      <p className="text-xs text-slate-600 mt-0.5">
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                         Kiểm tra yêu cầu dịch vụ từ Người dùng, phê duyệt và lên danh sách khách
                         mời trong không gian riêng của từng sự kiện.
                       </p>
@@ -1257,20 +1476,22 @@ export function AdminLayout({
                         setWorkspaceEventId(null);
                       })
                     }
-                    className="ef-spotlight-card group w-full h-full text-left bg-white border border-slate-200 rounded-xl p-5 hover:border-indigo-300 cursor-pointer flex flex-col justify-between"
+                    className="ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-5 hover:border-indigo-300 dark:hover:border-indigo-400/50 cursor-pointer flex flex-col justify-between"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-medium text-slate-500">Tổng số sự kiện</p>
-                      <Calendar className="w-4 h-4 text-indigo-500 shrink-0" />
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Tổng số sự kiện
+                      </p>
+                      <Calendar className="w-4 h-4 text-indigo-500 dark:text-indigo-400 shrink-0" />
                     </div>
-                    <p className="mt-2 text-3xl font-bold text-slate-900 tabular-nums">
+                    <p className="mt-2 text-3xl font-bold text-slate-900 dark:text-white tabular-nums">
                       <AnimatedNumber value={stats.totalEvents} />
                     </p>
-                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
+                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                       <span className="tabular-nums">
                         {stats.publicEventsCount} công khai · Lấp đầy TB {stats.avgFillRate}%
                       </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-600 group-hover:translate-x-0.5 transition-all shrink-0" />
+                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all shrink-0" />
                     </div>
                   </button>
                 </div>
@@ -1286,34 +1507,38 @@ export function AdminLayout({
                         setWorkspaceEventId(null);
                       })
                     }
-                    className={`ef-spotlight-card group w-full h-full text-left bg-white border rounded-xl p-5 cursor-pointer flex flex-col justify-between ${
+                    className={`ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border rounded-xl p-5 cursor-pointer flex flex-col justify-between ${
                       stats.pendingReviewCount > 0
-                        ? 'border-amber-200 hover:border-amber-400'
-                        : 'border-slate-200 hover:border-indigo-300'
+                        ? 'border-amber-200 dark:border-amber-400/35 hover:border-amber-400 dark:hover:border-amber-400/70'
+                        : 'border-slate-200 dark:border-white/15 hover:border-indigo-300 dark:hover:border-indigo-400/50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-medium text-slate-500">
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                         Yêu cầu tổ chức chờ duyệt
                       </p>
                       <ClipboardList
                         className={`w-4 h-4 shrink-0 ${
-                          stats.pendingReviewCount > 0 ? 'text-amber-500' : 'text-slate-400'
+                          stats.pendingReviewCount > 0
+                            ? 'text-amber-500 dark:text-amber-400'
+                            : 'text-slate-400 dark:text-slate-500'
                         }`}
                       />
                     </div>
                     <p
                       className={`mt-2 text-3xl font-bold tabular-nums ${
-                        stats.pendingReviewCount > 0 ? 'text-amber-600' : 'text-slate-900'
+                        stats.pendingReviewCount > 0
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-slate-900 dark:text-white'
                       }`}
                     >
                       <AnimatedNumber value={stats.pendingReviewCount} />
                     </p>
-                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
+                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                       <span className="tabular-nums">
                         {stats.planningCount} đang lên kế hoạch
                       </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-amber-600 group-hover:translate-x-0.5 transition-all shrink-0" />
+                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-amber-600 dark:group-hover:text-amber-400 group-hover:translate-x-0.5 transition-all shrink-0" />
                     </div>
                   </button>
                 </div>
@@ -1327,22 +1552,22 @@ export function AdminLayout({
                         setSection('registrations');
                       })
                     }
-                    className="ef-spotlight-card group w-full h-full text-left bg-white border border-slate-200 rounded-xl p-5 hover:border-emerald-300 cursor-pointer flex flex-col justify-between"
+                    className="ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-5 hover:border-emerald-300 dark:hover:border-emerald-400/50 cursor-pointer flex flex-col justify-between"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-medium text-slate-500">
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                         Tổng lượt đăng ký tham gia
                       </p>
-                      <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     </div>
-                    <p className="mt-2 text-3xl font-bold text-slate-900 tabular-nums">
+                    <p className="mt-2 text-3xl font-bold text-slate-900 dark:text-white tabular-nums">
                       <AnimatedNumber value={stats.activeRegistrationsCount} />
                     </p>
-                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
+                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                       <span className="tabular-nums">
                         {stats.attendedCount} đã Check-in ({stats.checkInRate}%)
                       </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 transition-all shrink-0" />
+                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all shrink-0" />
                     </div>
                   </button>
                 </div>
@@ -1361,44 +1586,50 @@ export function AdminLayout({
                           ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                       }, 220);
                     }}
-                    className={`ef-spotlight-card group w-full h-full text-left bg-white border rounded-xl p-5 cursor-pointer flex flex-col justify-between ${
+                    className={`ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border rounded-xl p-5 cursor-pointer flex flex-col justify-between ${
                       stats.newInquiriesCount > 0
-                        ? 'border-rose-200 hover:border-rose-400'
-                        : 'border-slate-200 hover:border-indigo-300'
+                        ? 'border-rose-200 dark:border-rose-400/35 hover:border-rose-400 dark:hover:border-rose-400/70'
+                        : 'border-slate-200 dark:border-white/15 hover:border-indigo-300 dark:hover:border-indigo-400/50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-medium text-slate-500">Yêu cầu tư vấn mới</p>
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Yêu cầu tư vấn mới
+                      </p>
                       <MessageSquare
                         className={`w-4 h-4 shrink-0 ${
-                          stats.newInquiriesCount > 0 ? 'text-rose-500' : 'text-slate-400'
+                          stats.newInquiriesCount > 0
+                            ? 'text-rose-500 dark:text-rose-400'
+                            : 'text-slate-400 dark:text-slate-500'
                         }`}
                       />
                     </div>
                     <p
                       className={`mt-2 text-3xl font-bold tabular-nums ${
-                        stats.newInquiriesCount > 0 ? 'text-rose-600' : 'text-slate-900'
+                        stats.newInquiriesCount > 0
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-slate-900 dark:text-white'
                       }`}
                     >
                       <AnimatedNumber value={stats.newInquiriesCount} />
                     </p>
-                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
+                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                       <span className="tabular-nums">
                         {contactInquiries.length} tổng yêu cầu tư vấn
                       </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-rose-600 group-hover:translate-x-0.5 transition-all shrink-0" />
+                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-rose-600 dark:group-hover:text-rose-400 group-hover:translate-x-0.5 transition-all shrink-0" />
                     </div>
                   </button>
                 </div>
               </div>
 
               {events.length === 0 ? (
-                <div className="bg-white border border-slate-200 rounded-xl p-8 sm:p-10 text-center">
-                  <Calendar className="w-10 h-10 text-indigo-300 mx-auto" />
-                  <h2 className="mt-4 text-base font-bold text-slate-900">
+                <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-8 sm:p-10 text-center">
+                  <Calendar className="w-10 h-10 text-indigo-300 dark:text-indigo-400/70 mx-auto" />
+                  <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-white">
                     Chưa có sự kiện nào trên hệ thống
                   </h2>
-                  <p className="mt-1.5 text-sm text-slate-500 max-w-md mx-auto">
+                  <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                     Bắt đầu bằng cách tạo sự kiện công khai mới hoặc chờ người dùng gửi yêu cầu tổ
                     chức sự kiện từ cổng công khai.
                   </p>
@@ -1413,12 +1644,12 @@ export function AdminLayout({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                  <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-4 sm:p-6">
+                  <div className="lg:col-span-7 bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4 sm:p-6">
                     <div className="mb-4">
-                      <h2 className="text-sm font-bold text-slate-900">
+                      <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                         Lượt tham gia theo từng sự kiện
                       </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         So sánh số người đã đăng ký, đã Check-in và sức chứa tối đa
                       </p>
                     </div>
@@ -1428,25 +1659,32 @@ export function AdminLayout({
                           data={capacityChartData}
                           margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
                         >
-                          <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                          <CartesianGrid
+                            strokeDasharray="3 3"
+                            stroke={isDark ? 'rgba(255,255,255,0.1)' : '#E2E8F0'}
+                            vertical={false}
+                          />
                           <XAxis
                             dataKey="name"
-                            tick={{ fontSize: 11, fill: '#64748B' }}
-                            axisLine={{ stroke: '#E2E8F0' }}
+                            tick={{ fontSize: 11, fill: isDark ? '#94A3B8' : '#64748B' }}
+                            axisLine={{ stroke: isDark ? 'rgba(255,255,255,0.12)' : '#E2E8F0' }}
                             tickLine={false}
                           />
                           <YAxis
-                            tick={{ fontSize: 11, fill: '#64748B' }}
+                            tick={{ fontSize: 11, fill: isDark ? '#94A3B8' : '#64748B' }}
                             axisLine={false}
                             tickLine={false}
                           />
                           <Tooltip
                             contentStyle={{
-                              backgroundColor: '#FFFFFF',
-                              borderColor: '#E2E8F0',
+                              backgroundColor: isDark ? '#0F172A' : '#FFFFFF',
+                              borderColor: isDark ? 'rgba(255,255,255,0.15)' : '#E2E8F0',
+                              color: isDark ? '#F8FAFC' : '#0F172A',
                               borderRadius: '8px',
                               fontSize: '12px',
                             }}
+                            itemStyle={{ color: isDark ? '#E2E8F0' : '#0F172A' }}
+                            labelStyle={{ color: isDark ? '#F8FAFC' : '#0F172A', fontWeight: 600 }}
                           />
                           <Bar
                             dataKey="registered"
@@ -1463,7 +1701,7 @@ export function AdminLayout({
                           <Bar
                             dataKey="maxSlots"
                             name="Sức chứa"
-                            fill="#CBD5E1"
+                            fill={isDark ? '#475569' : '#CBD5E1'}
                             radius={[4, 4, 0, 0]}
                           />
                         </BarChart>
@@ -1471,12 +1709,12 @@ export function AdminLayout({
                     </div>
                   </div>
 
-                  <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-col justify-between">
+                  <div className="lg:col-span-5 bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4 sm:p-6 flex flex-col justify-between">
                     <div className="mb-2">
-                      <h2 className="text-sm font-bold text-slate-900">
+                      <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                         Phân bổ người tham gia theo Danh mục
                       </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         Tỷ trọng lượt đăng ký hợp lệ giữa các lĩnh vực sự kiện
                       </p>
                     </div>
@@ -1500,30 +1738,32 @@ export function AdminLayout({
                           </Pie>
                           <Tooltip
                             contentStyle={{
-                              backgroundColor: '#FFFFFF',
-                              borderColor: '#E2E8F0',
+                              backgroundColor: isDark ? '#0F172A' : '#FFFFFF',
+                              borderColor: isDark ? 'rgba(255,255,255,0.15)' : '#E2E8F0',
+                              color: isDark ? '#F8FAFC' : '#0F172A',
                               borderRadius: '8px',
                               fontSize: '12px',
                             }}
+                            itemStyle={{ color: isDark ? '#E2E8F0' : '#0F172A' }}
                           />
                         </PieChart>
                       </ResponsiveContainer>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 pt-2 border-t border-slate-100">
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 pt-2 border-t border-slate-100 dark:border-white/10">
                       {categoryChartData.map((entry) => (
                         <div
                           key={entry.name}
                           className="flex items-center justify-between text-xs"
                         >
-                          <span className="flex items-center gap-2 text-slate-700 truncate">
+                          <span className="flex items-center gap-2 text-slate-700 dark:text-slate-300 truncate">
                             <span
                               className="w-2.5 h-2.5 rounded-xs shrink-0"
                               style={{ backgroundColor: entry.color }}
                             />
                             <span className="truncate">{entry.name}</span>
                           </span>
-                          <span className="font-semibold text-slate-900 tabular-nums">
+                          <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
                             {entry.value}
                           </span>
                         </div>
@@ -1537,24 +1777,24 @@ export function AdminLayout({
 
           {/* SECTION 2: EVENTS LIST OR PER-EVENT 3-TAB WORKSPACE */}
           {section === 'events' && !workspaceEvent && (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="p-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl overflow-hidden">
+              <div className="p-4 border-b border-slate-200 dark:border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 flex-1">
                   <div className="relative w-full sm:w-64">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="search"
                       value={eventSearch}
                       onChange={(e) => setEventSearch(e.target.value)}
                       placeholder="Tìm sự kiện, địa điểm, khách hàng..."
-                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                      className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                     />
                   </div>
                   <select
                     aria-label="Lọc danh mục sự kiện"
                     value={eventCategoryFilter}
                     onChange={(e) => setEventCategoryFilter(e.target.value)}
-                    className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="px-3 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   >
                     <option value="all">Tất cả danh mục</option>
                     {EVENT_CATEGORIES.map((c) => (
@@ -1569,7 +1809,7 @@ export function AdminLayout({
                     onChange={(e) =>
                       setEventPlanningFilter(e.target.value as 'all' | PlanningStatus)
                     }
-                    className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="px-3 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   >
                     <option value="all">Mọi tiến độ tổ chức</option>
                     <option value="pending_review">Chờ duyệt</option>
@@ -1579,21 +1819,21 @@ export function AdminLayout({
                   </select>
                 </div>
 
-                <span className="text-xs text-slate-500 tabular-nums">
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                   {filteredEvents.length} sự kiện · Bấm &ldquo;Quản lý chi tiết&rdquo; để thao tác 3
                   mục riêng biệt
                 </span>
               </div>
 
               {filteredEvents.length === 0 ? (
-                <div className="p-8 sm:p-10 text-center text-sm text-slate-500">
+                <div className="p-8 sm:p-10 text-center text-sm text-slate-500 dark:text-slate-400">
                   Chưa có sự kiện phù hợp trên hệ thống. Hãy bấm &ldquo;Tạo sự kiện&rdquo; để thêm
                   mới.
                 </div>
               ) : (
                 <>
                   {/* Mobile Card View (< md) */}
-                  <div className="md:hidden divide-y divide-slate-100">
+                  <div className="md:hidden divide-y divide-slate-100 dark:divide-white/10">
                     {filteredEvents.map((ev) => {
                       const planMeta = PLANNING_STATUS_META[ev.planningStatus || 'confirmed'];
                       return (
@@ -1614,16 +1854,16 @@ export function AdminLayout({
                                     setWorkspaceTab('services');
                                   })
                                 }
-                                className="font-bold text-sm text-slate-900 hover:text-indigo-600 text-left line-clamp-2 flex items-start gap-1 cursor-pointer"
+                                className="font-bold text-sm text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 text-left line-clamp-2 flex items-start gap-1 cursor-pointer"
                               >
                                 <span>{ev.title}</span>
                                 {ev.featured && (
                                   <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
                                 )}
                               </button>
-                              <div className="mt-1 text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 {ev.clientName ? (
-                                  <span className="text-indigo-700 font-medium">
+                                  <span className="text-indigo-700 dark:text-indigo-300 font-medium">
                                     Yêu cầu: {ev.clientName}
                                   </span>
                                 ) : (
@@ -1649,26 +1889,26 @@ export function AdminLayout({
                               >
                                 {ev.category}
                               </span>
-                              <span className="inline-flex items-center gap-1 text-slate-500">
+                              <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
                                 {ev.isPublic ? (
                                   <>
-                                    <Globe className="w-3 h-3 text-emerald-600" />
+                                    <Globe className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                                     <span>Công khai</span>
                                   </>
                                 ) : (
                                   <>
-                                    <Lock className="w-3 h-3 text-slate-400" />
+                                    <Lock className="w-3 h-3 text-slate-400 dark:text-slate-500" />
                                     <span>Ẩn</span>
                                   </>
                                 )}
                               </span>
                             </div>
-                            <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                            <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
                               {ev.registeredCount}/{ev.maxSlots} ĐK
                             </span>
                           </div>
 
-                          <div className="text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                          <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
                             <span>{ev.requestedServices.length} dịch vụ</span>
                             <span>{ev.invitedGuests.length} khách mời VIP</span>
                           </div>
@@ -1681,8 +1921,9 @@ export function AdminLayout({
                               onChange={(e) =>
                                 handleQuickEventStatus(ev.id, e.target.value as EventStatus)
                               }
-                              className={`w-full min-h-[40px] px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 cursor-pointer disabled:opacity-60 ${
-                                EVENT_STATUS_META[ev.status]?.textClass || 'text-slate-700'
+                              className={`w-full min-h-[40px] px-3 py-2 text-xs font-semibold bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 cursor-pointer disabled:opacity-60 ${
+                                EVENT_STATUS_META[ev.status]?.textClass ||
+                                'text-slate-700 dark:text-slate-200'
                               }`}
                             >
                               <option value="ongoing">Mở đăng ký</option>
@@ -1701,7 +1942,7 @@ export function AdminLayout({
                                     setWorkspaceTab('services');
                                   })
                                 }
-                                className="flex-1 min-h-[40px] px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer"
+                                className="flex-1 min-h-[40px] px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border border-indigo-200 dark:border-indigo-400/35 rounded-lg cursor-pointer"
                               >
                                 Quản lý chi tiết
                               </button>
@@ -1709,7 +1950,7 @@ export function AdminLayout({
                                 type="button"
                                 disabled={duplicatingId === ev.id}
                                 onClick={() => handleDuplicateEvent(ev)}
-                                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-slate-600 bg-slate-50 hover:text-indigo-600 hover:bg-indigo-50 border border-slate-200 rounded-lg cursor-pointer disabled:opacity-60"
+                                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/70 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 border border-slate-200 dark:border-white/15 rounded-lg cursor-pointer disabled:opacity-60"
                                 title="Nhân bản sự kiện"
                               >
                                 {duplicatingId === ev.id ? (
@@ -1721,7 +1962,7 @@ export function AdminLayout({
                               <button
                                 type="button"
                                 onClick={() => openEditModal(ev)}
-                                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-slate-600 bg-slate-50 hover:text-indigo-600 hover:bg-indigo-50 border border-slate-200 rounded-lg cursor-pointer"
+                                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/70 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 border border-slate-200 dark:border-white/15 rounded-lg cursor-pointer"
                                 title="Chỉnh sửa thông tin sự kiện"
                               >
                                 <Edit3 className="w-4 h-4" />
@@ -1729,7 +1970,7 @@ export function AdminLayout({
                               <button
                                 type="button"
                                 onClick={() => setDeleteConfirmEvent(ev)}
-                                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-slate-600 bg-slate-50 hover:text-rose-600 hover:bg-rose-50 border border-slate-200 rounded-lg cursor-pointer"
+                                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/70 hover:text-rose-600 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/20 border border-slate-200 dark:border-white/15 rounded-lg cursor-pointer"
                                 title="Xóa sự kiện"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -1745,7 +1986,7 @@ export function AdminLayout({
                   <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                      <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-600 dark:text-slate-300">
                         <th className="py-3 px-4">Sự kiện &amp; Nguồn yêu cầu</th>
                         <th className="py-3 px-4">Tiến độ tổ chức</th>
                         <th className="py-3 px-4">Dịch vụ / Khách mời</th>
@@ -1754,12 +1995,15 @@ export function AdminLayout({
                         <th className="py-3 px-4 text-right">Thao tác</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 text-sm">
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-sm">
                       {filteredEvents.map((ev) => {
                         const planMeta =
                           PLANNING_STATUS_META[ev.planningStatus || 'confirmed'];
                         return (
-                          <tr key={ev.id} className="hover:bg-slate-50/70">
+                          <tr
+                            key={ev.id}
+                            className="hover:bg-slate-50/70 dark:hover:bg-white/5 transition-colors"
+                          >
                             <td className="py-3 px-4">
                               <div className="flex items-center gap-3 min-w-[240px]">
                                 <EventBanner
@@ -1777,16 +2021,16 @@ export function AdminLayout({
                                         setWorkspaceTab('services');
                                       })
                                     }
-                                    className="font-semibold text-slate-900 hover:text-indigo-600 text-left line-clamp-1 flex items-center gap-1.5 cursor-pointer"
+                                    className="font-semibold text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 text-left line-clamp-1 flex items-center gap-1.5 cursor-pointer"
                                   >
                                     <span className="truncate">{ev.title}</span>
                                     {ev.featured && (
                                       <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                                     )}
                                   </button>
-                                  <div className="mt-0.5 text-xs text-slate-500 flex flex-wrap items-center gap-1.5">
+                                  <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
                                     {ev.clientName ? (
-                                      <span className="text-indigo-700 font-medium truncate max-w-[140px]">
+                                      <span className="text-indigo-700 dark:text-indigo-300 font-medium truncate max-w-[140px]">
                                         Yêu cầu từ: {ev.clientName}
                                       </span>
                                     ) : (
@@ -1812,27 +2056,27 @@ export function AdminLayout({
                               >
                                 {planMeta.label}
                               </span>
-                              <div className="mt-1 text-[11px] text-slate-500 flex items-center gap-1">
+                              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
                                 {ev.isPublic ? (
                                   <>
-                                    <Globe className="w-3 h-3 text-emerald-600" />
+                                    <Globe className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                                     <span>Đang công khai</span>
                                   </>
                                 ) : (
                                   <>
-                                    <Lock className="w-3 h-3 text-slate-400" />
+                                    <Lock className="w-3 h-3 text-slate-400 dark:text-slate-500" />
                                     <span>Nội bộ / Ẩn</span>
                                   </>
                                 )}
                               </div>
                             </td>
-                            <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap tabular-nums">
+                            <td className="py-3 px-4 text-xs text-slate-700 dark:text-slate-200 whitespace-nowrap tabular-nums">
                               <div>{ev.requestedServices.length} dịch vụ yêu cầu</div>
-                              <div className="text-slate-500">
+                              <div className="text-slate-500 dark:text-slate-400">
                                 {ev.invitedGuests.length} khách mời VIP/Đại biểu
                               </div>
                             </td>
-                            <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-slate-800 tabular-nums">
+                            <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
                               {ev.registeredCount}/{ev.maxSlots}
                             </td>
                             <td className="py-3 px-4 whitespace-nowrap">
@@ -1843,8 +2087,9 @@ export function AdminLayout({
                                 onChange={(e) =>
                                   handleQuickEventStatus(ev.id, e.target.value as EventStatus)
                                 }
-                                className={`px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-md focus:outline-none focus:border-indigo-600 cursor-pointer disabled:opacity-60 ${
-                                  EVENT_STATUS_META[ev.status]?.textClass || 'text-slate-700'
+                                className={`px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-md focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 cursor-pointer disabled:opacity-60 ${
+                                  EVENT_STATUS_META[ev.status]?.textClass ||
+                                  'text-slate-700 dark:text-slate-200'
                                 }`}
                               >
                                 <option value="ongoing">Mở đăng ký</option>
@@ -1864,7 +2109,7 @@ export function AdminLayout({
                                       setWorkspaceTab('services');
                                     })
                                   }
-                                  className="px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md cursor-pointer"
+                                  className="px-2.5 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border border-indigo-200 dark:border-indigo-400/35 rounded-md cursor-pointer"
                                 >
                                   Quản lý chi tiết
                                 </button>
@@ -1872,7 +2117,7 @@ export function AdminLayout({
                                   type="button"
                                   disabled={duplicatingId === ev.id}
                                   onClick={() => handleDuplicateEvent(ev)}
-                                  className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md cursor-pointer disabled:opacity-60"
+                                  className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 rounded-md cursor-pointer disabled:opacity-60"
                                   title="Nhân bản sự kiện"
                                 >
                                   {duplicatingId === ev.id ? (
@@ -1884,7 +2129,7 @@ export function AdminLayout({
                                 <button
                                   type="button"
                                   onClick={() => openEditModal(ev)}
-                                  className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md cursor-pointer"
+                                  className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/20 rounded-md cursor-pointer"
                                   title="Chỉnh sửa thông tin sự kiện"
                                 >
                                   <Edit3 className="w-4 h-4" />
@@ -1892,7 +2137,7 @@ export function AdminLayout({
                                 <button
                                   type="button"
                                   onClick={() => setDeleteConfirmEvent(ev)}
-                                  className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer"
+                                  className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/20 rounded-md cursor-pointer"
                                   title="Xóa sự kiện"
                                 >
                                   <Trash2 className="w-4 h-4" />
@@ -1917,7 +2162,7 @@ export function AdminLayout({
                 <button
                   type="button"
                   onClick={() => runAdminTransition(() => setWorkspaceEventId(null))}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:border-indigo-300 hover:text-indigo-700 rounded-lg cursor-pointer"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900/75 border border-slate-200 dark:border-white/15 hover:border-indigo-300 dark:hover:border-indigo-400/50 hover:text-indigo-700 dark:hover:text-indigo-300 rounded-lg cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
                   <span>Quay lại danh sách sự kiện</span>
@@ -1930,8 +2175,8 @@ export function AdminLayout({
                     onClick={() => handleTogglePublic(workspaceEvent)}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer disabled:opacity-60 ${
                       workspaceEvent.isPublic
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                        : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-400/30 hover:bg-emerald-100 dark:hover:bg-emerald-500/25'
+                        : 'bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-white/15 hover:bg-slate-200 dark:hover:bg-white/15'
                     }`}
                   >
                     {togglingPublicId === workspaceEvent.id ? (
@@ -1951,7 +2196,7 @@ export function AdminLayout({
                   <button
                     type="button"
                     onClick={() => openEditModal(workspaceEvent)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900/75 border border-slate-200 dark:border-white/15 hover:bg-slate-50 dark:hover:bg-white/10 rounded-lg cursor-pointer"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
                     <span>Sửa thông tin chung</span>
@@ -1960,7 +2205,7 @@ export function AdminLayout({
               </div>
 
               {/* Event Summary Header Card */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col lg:flex-row gap-5 justify-between">
+              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 flex flex-col lg:flex-row gap-5 justify-between">
                 <div className="flex flex-col sm:flex-row gap-4 min-w-0">
                   <EventBanner
                     src={workspaceEvent.bannerUrl}
@@ -1982,16 +2227,20 @@ export function AdminLayout({
                         />
                         <span>{workspaceEvent.category}</span>
                       </span>
-                      <span className="text-slate-300">·</span>
-                      <span className="text-slate-600">{workspaceEvent.organizer}</span>
+                      <span className="text-slate-300 dark:text-slate-600">·</span>
+                      <span className="text-slate-600 dark:text-slate-300">
+                        {workspaceEvent.organizer}
+                      </span>
                     </div>
-                    <h2 className="text-xl font-bold text-slate-900">{workspaceEvent.title}</h2>
-                    <div className="text-xs text-slate-500">
+                    <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                      {workspaceEvent.title}
+                    </h2>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
                       {formatDateTimeVN(workspaceEvent.startTime)} · {workspaceEvent.location}
                     </div>
                     {workspaceEvent.clientName && (
-                      <div className="pt-1 text-xs text-slate-700 flex flex-wrap items-center gap-3">
-                        <span className="font-semibold text-indigo-700">
+                      <div className="pt-1 text-xs text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-3">
+                        <span className="font-semibold text-indigo-700 dark:text-indigo-300">
                           Khách đặt tổ chức: {workspaceEvent.clientName}
                         </span>
                         {workspaceEvent.clientPhone && <span>SĐT: {workspaceEvent.clientPhone}</span>}
@@ -2003,7 +2252,7 @@ export function AdminLayout({
 
                 <div className="flex flex-col sm:flex-row lg:flex-col gap-3 shrink-0 lg:w-60">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
                       Tiến độ duyệt &amp; kế hoạch
                     </label>
                     <select
@@ -2015,7 +2264,7 @@ export function AdminLayout({
                           e.target.value as PlanningStatus
                         )
                       }
-                      className={`w-full px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg cursor-pointer disabled:opacity-60 ${
+                      className={`w-full px-3 py-1.5 text-xs font-semibold bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg cursor-pointer disabled:opacity-60 ${
                         PLANNING_STATUS_META[workspaceEvent.planningStatus]?.textClass
                       }`}
                     >
@@ -2027,7 +2276,7 @@ export function AdminLayout({
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
                       Trạng thái mở đăng ký
                     </label>
                     <select
@@ -2036,7 +2285,7 @@ export function AdminLayout({
                       onChange={(e) =>
                         handleQuickEventStatus(workspaceEvent.id, e.target.value as EventStatus)
                       }
-                      className={`w-full px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg cursor-pointer disabled:opacity-60 ${
+                      className={`w-full px-3 py-1.5 text-xs font-semibold bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg cursor-pointer disabled:opacity-60 ${
                         EVENT_STATUS_META[workspaceEvent.status]?.textClass
                       }`}
                     >
@@ -2051,7 +2300,7 @@ export function AdminLayout({
               </div>
 
               {workspaceEvent.galleryImages && workspaceEvent.galleryImages.length > 0 && (
-                <div className="bg-white border border-slate-200 rounded-2xl p-5">
+                <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5">
                   <EventGallerySection
                     galleryImages={workspaceEvent.galleryImages}
                     eventTitle={workspaceEvent.title}
@@ -2060,8 +2309,8 @@ export function AdminLayout({
               )}
 
               {/* 3 Isolated Event-Scoped Tabs with Gliding Underline Indicator */}
-              <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-                <div className="border-b border-slate-200 px-4 sm:px-5 overflow-x-auto bg-slate-50/50">
+              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden">
+                <div className="border-b border-slate-200 dark:border-white/10 px-4 sm:px-5 overflow-x-auto bg-slate-50/50 dark:bg-slate-950/50">
                   <div
                     ref={wsTabNavRef}
                     role="tablist"
@@ -2070,7 +2319,7 @@ export function AdminLayout({
                   >
                     <span
                       aria-hidden="true"
-                      className="ef-gliding-underline pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-indigo-600 transition-[transform,width,opacity] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                      className="ef-gliding-underline pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-indigo-600 dark:bg-indigo-400 transition-[transform,width,opacity] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                       style={{
                         width: `${wsTabPill.width}px`,
                         transform: `translate3d(${wsTabPill.x}px, 0, 0)`,
@@ -2088,8 +2337,8 @@ export function AdminLayout({
                       }}
                       className={`relative z-10 inline-flex items-center gap-2 py-3.5 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
                         workspaceTab === 'services'
-                          ? 'text-indigo-700'
-                          : 'text-slate-500 hover:text-slate-900'
+                          ? 'text-indigo-700 dark:text-indigo-300'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
                       <Wrench className="w-4 h-4" />
@@ -2109,8 +2358,8 @@ export function AdminLayout({
                       }}
                       className={`relative z-10 inline-flex items-center gap-2 py-3.5 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
                         workspaceTab === 'guests'
-                          ? 'text-indigo-700'
-                          : 'text-slate-500 hover:text-slate-900'
+                          ? 'text-indigo-700 dark:text-indigo-300'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
                       <BadgeCheck className="w-4 h-4" />
@@ -2130,8 +2379,8 @@ export function AdminLayout({
                       }}
                       className={`relative z-10 inline-flex items-center gap-2 py-3.5 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
                         workspaceTab === 'participants'
-                          ? 'text-indigo-700'
-                          : 'text-slate-500 hover:text-slate-900'
+                          ? 'text-indigo-700 dark:text-indigo-300'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
                       <UserCheck className="w-4 h-4" />
@@ -2148,15 +2397,15 @@ export function AdminLayout({
                 {workspaceTab === 'services' && (
                   <div className="p-5 sm:p-6 space-y-6">
                     {/* Overall Event Response Note for Client */}
-                    <div className="p-4 sm:p-5 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-3">
+                    <div className="p-4 sm:p-5 rounded-xl bg-indigo-50/60 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-400/30 space-y-3">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <MessageSquare className="w-4 h-4 text-indigo-600 shrink-0" />
-                          <h3 className="text-sm font-bold text-slate-900">
+                          <MessageSquare className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                             Ghi chú phản hồi cho khách hàng
                           </h3>
                         </div>
-                        <span className="text-[11px] text-indigo-700 font-medium">
+                        <span className="text-[11px] text-indigo-700 dark:text-indigo-300 font-medium">
                           Hiển thị trực tiếp tại mục &ldquo;Sự kiện của tôi → Yêu cầu tổ chức&rdquo;
                         </span>
                       </div>
@@ -2166,11 +2415,11 @@ export function AdminLayout({
                         value={eventResponseDraft}
                         onChange={(e) => setEventResponseDraft(e.target.value)}
                         placeholder="Nhập phản hồi phê duyệt, lịch khảo sát địa điểm hoặc lưu ý điều phối gửi tới người yêu cầu tổ chức..."
-                        className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-white border border-indigo-200/80 rounded-xl focus:outline-none focus:border-indigo-600"
+                        className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-white dark:bg-slate-950/80 border border-indigo-200/80 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                       />
 
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] text-slate-500">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
                           Đồng bộ trường <code className="font-mono">adminResponseNote</code> lên Cloud Firestore.
                         </span>
                         <button
@@ -2193,10 +2442,10 @@ export function AdminLayout({
 
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
-                        <h3 className="text-sm font-bold text-slate-900">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                           Hạng mục dịch vụ của sự kiện này
                         </h3>
-                        <p className="text-xs text-slate-500">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
                           Duyệt yêu cầu từ khách hàng tổ chức, cập nhật tiến độ chuẩn bị và phản hồi
                           ghi chú trực tiếp cho từng dịch vụ.
                         </p>
@@ -2204,7 +2453,7 @@ export function AdminLayout({
                     </div>
 
                     {workspaceEvent.requestedServices.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
+                      <div className="rounded-xl border border-dashed border-slate-200 dark:border-white/15 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                         Sự kiện này chưa có dịch vụ đi kèm nào. Bạn có thể bổ sung dịch vụ bằng biểu
                         mẫu bên dưới.
                       </div>
@@ -2215,12 +2464,12 @@ export function AdminLayout({
                           return (
                             <div
                               key={srv.id}
-                              className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3"
+                              className="p-4 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-slate-950/60 space-y-3"
                             >
                               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                                 <div className="space-y-1">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-sm font-bold text-slate-900">
+                                    <span className="text-sm font-bold text-slate-900 dark:text-white">
                                       {srv.serviceName}
                                     </span>
                                     <span
@@ -2230,13 +2479,13 @@ export function AdminLayout({
                                     </span>
                                   </div>
                                   {srv.quantityOrScope && (
-                                    <p className="text-xs text-slate-700">
+                                    <p className="text-xs text-slate-700 dark:text-slate-300">
                                       <span className="font-semibold">Quy mô / Số lượng:</span>{' '}
                                       {srv.quantityOrScope}
                                     </p>
                                   )}
                                   {srv.clientNote && (
-                                    <p className="text-xs text-slate-600">
+                                    <p className="text-xs text-slate-600 dark:text-slate-400">
                                       <span className="font-semibold">Ghi chú từ khách:</span>{' '}
                                       {srv.clientNote}
                                     </p>
@@ -2254,7 +2503,7 @@ export function AdminLayout({
                                         e.target.value as ServiceRequestStatus
                                       )
                                     }
-                                    className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 cursor-pointer disabled:opacity-60"
+                                    className="px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 cursor-pointer disabled:opacity-60"
                                   >
                                     <option value="pending">Chờ duyệt</option>
                                     <option value="approved">Đã duyệt</option>
@@ -2266,7 +2515,7 @@ export function AdminLayout({
                                     type="button"
                                     disabled={savingServices}
                                     onClick={() => handleRemoveService(srv.id)}
-                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer disabled:opacity-60"
+                                    className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/20 rounded-md cursor-pointer disabled:opacity-60"
                                     title="Xóa dịch vụ"
                                   >
                                     <Trash2 className="w-4 h-4" />
@@ -2285,13 +2534,13 @@ export function AdminLayout({
                                     }))
                                   }
                                   placeholder="Phản hồi / ghi chú điều phối của Ban quản trị cho khách..."
-                                  className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                                  className="flex-1 px-3 py-1.5 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                                 />
                                 <button
                                   type="button"
                                   disabled={savingServices}
                                   onClick={() => handleSaveServiceNote(srv.id)}
-                                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-white border border-indigo-200 hover:bg-indigo-50 rounded-lg cursor-pointer shrink-0 disabled:opacity-60"
+                                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-200 bg-white dark:bg-indigo-500/20 border border-indigo-200 dark:border-indigo-400/35 hover:bg-indigo-50 dark:hover:bg-indigo-500/30 rounded-lg cursor-pointer shrink-0 disabled:opacity-60"
                                 >
                                   {savingServices ? (
                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2310,16 +2559,16 @@ export function AdminLayout({
                     {/* Add service to this event */}
                     <form
                       onSubmit={handleAddServiceToEvent}
-                      className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
+                      className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-white/10 space-y-3"
                     >
-                      <div className="text-xs font-bold text-slate-800">
+                      <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
                         + Bổ sung dịch vụ vận hành cho sự kiện này
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                         <select
                           value={newServiceKey}
                           onChange={(e) => setNewServiceKey(e.target.value)}
-                          className="sm:col-span-4 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                          className="sm:col-span-4 px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100"
                         >
                           {SYSTEM_SERVICE_CATALOG.map((c) => (
                             <option key={c.key} value={c.key}>
@@ -2335,7 +2584,7 @@ export function AdminLayout({
                             value={newCustomServiceName}
                             onChange={(e) => setNewCustomServiceName(e.target.value)}
                             placeholder="Tên dịch vụ tùy chỉnh..."
-                            className="sm:col-span-3 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                            className="sm:col-span-3 px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                           />
                         )}
 
@@ -2346,14 +2595,14 @@ export function AdminLayout({
                           placeholder="Quy mô / Số lượng (vd: 2 nhân sự)"
                           className={`${
                             newServiceKey === 'custom' ? 'sm:col-span-2' : 'sm:col-span-4'
-                          } px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg`}
+                          } px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500`}
                         />
                         <input
                           type="text"
                           value={newServiceAdminNote}
                           onChange={(e) => setNewServiceAdminNote(e.target.value)}
                           placeholder="Ghi chú xác nhận..."
-                          className="sm:col-span-3 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                          className="sm:col-span-3 px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                         />
                         <button
                           type="submit"
@@ -2376,12 +2625,12 @@ export function AdminLayout({
                   <div className="p-5 sm:p-6 space-y-6">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div>
-                        <h3 className="text-sm font-bold text-slate-900">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                           Danh sách khách mời chính thức của sự kiện
                         </h3>
-                        <p className="text-xs text-slate-500">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
                           Quản lý VIP, Đại biểu, Diễn giả và Khách mời riêng biệt cho sự kiện{' '}
-                          <strong>{workspaceEvent.title}</strong>.
+                          <strong className="dark:text-slate-200">{workspaceEvent.title}</strong>.
                         </p>
                       </div>
                       <select
@@ -2389,7 +2638,7 @@ export function AdminLayout({
                         onChange={(e) =>
                           setGuestFilterType(e.target.value as 'all' | GuestCategory)
                         }
-                        className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg"
+                        className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                       >
                         <option value="all">Tất cả nhóm khách mời</option>
                         {GUEST_TYPE_OPTIONS.map((t) => (
@@ -2403,10 +2652,10 @@ export function AdminLayout({
                     {/* Add Guest Form */}
                     <form
                       onSubmit={handleAddGuest}
-                      className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
+                      className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-white/10 space-y-3"
                     >
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                        <UserPlus className="w-4 h-4 text-indigo-600" />
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                        <UserPlus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                         <span>Thêm khách mời mới vào sự kiện</span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
@@ -2416,12 +2665,12 @@ export function AdminLayout({
                           value={guestFullName}
                           onChange={(e) => setGuestFullName(e.target.value)}
                           placeholder="Họ và tên khách mời *"
-                          className="sm:col-span-3 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                          className="sm:col-span-3 px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         />
                         <select
                           value={guestType}
                           onChange={(e) => setGuestType(e.target.value as GuestCategory)}
-                          className="sm:col-span-2 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                          className="sm:col-span-2 px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         >
                           {GUEST_TYPE_OPTIONS.map((t) => (
                             <option key={t} value={t}>
@@ -2434,35 +2683,35 @@ export function AdminLayout({
                           value={guestTitle}
                           onChange={(e) => setGuestTitle(e.target.value)}
                           placeholder="Chức danh (vd: Giám đốc)"
-                          className="sm:col-span-2 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                          className="sm:col-span-2 px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         />
                         <input
                           type="text"
                           value={guestOrg}
                           onChange={(e) => setGuestOrg(e.target.value)}
                           placeholder="Đơn vị / Công ty"
-                          className="sm:col-span-2 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                          className="sm:col-span-2 px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         />
                         <input
                           type="text"
                           value={guestPhone}
                           onChange={(e) => setGuestPhone(e.target.value)}
                           placeholder="Số điện thoại"
-                          className="sm:col-span-3 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                          className="sm:col-span-3 px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         />
                         <input
                           type="email"
                           value={guestEmail}
                           onChange={(e) => setGuestEmail(e.target.value)}
                           placeholder="Email liên hệ"
-                          className="sm:col-span-4 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                          className="sm:col-span-4 px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         />
                         <input
                           type="text"
                           value={guestNote}
                           onChange={(e) => setGuestNote(e.target.value)}
                           placeholder="Ghi chú đón tiếp / vị trí ghế..."
-                          className="sm:col-span-6 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                          className="sm:col-span-6 px-3 py-2 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         />
                         <button
                           type="submit"
@@ -2475,7 +2724,7 @@ export function AdminLayout({
                     </form>
 
                     {filteredWorkspaceGuests.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
+                      <div className="rounded-xl border border-dashed border-slate-200 dark:border-white/15 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                         Chưa có khách mời nào trong danh sách của sự kiện này.
                       </div>
                     ) : (
@@ -2485,31 +2734,31 @@ export function AdminLayout({
                           {filteredWorkspaceGuests.map((g) => (
                             <div
                               key={g.id}
-                              className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5 text-xs"
+                              className="p-4 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-950/60 space-y-2.5 text-xs"
                             >
                               <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0">
-                                  <div className="font-bold text-sm text-slate-900">
+                                  <div className="font-bold text-sm text-slate-900 dark:text-white">
                                     {g.fullName}
                                   </div>
                                   {(g.title || g.organization) && (
-                                    <div className="text-slate-600 mt-0.5">
+                                    <div className="text-slate-600 dark:text-slate-400 mt-0.5">
                                       {[g.title, g.organization].filter(Boolean).join(' · ')}
                                     </div>
                                   )}
                                 </div>
-                                <span className="px-2 py-0.5 font-semibold rounded bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                                <span className="px-2 py-0.5 font-semibold rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-400/30 shrink-0">
                                   {g.guestType}
                                 </span>
                               </div>
                               {(g.phone || g.email) && (
-                                <div className="text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+                                <div className="text-slate-600 dark:text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
                                   {g.phone && <span className="tabular-nums">{g.phone}</span>}
                                   {g.email && <span className="truncate">{g.email}</span>}
                                 </div>
                               )}
                               {g.note && (
-                                <div className="text-[11px] text-slate-500 bg-slate-50 px-2.5 py-1.5 rounded-lg">
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/80 px-2.5 py-1.5 rounded-lg">
                                   {g.note}
                                 </div>
                               )}
@@ -2523,7 +2772,7 @@ export function AdminLayout({
                                       e.target.value as GuestRsvpStatus
                                     )
                                   }
-                                  className={`flex-1 min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg cursor-pointer ${
+                                  className={`flex-1 min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-lg cursor-pointer ${
                                     GUEST_RSVP_META[g.rsvpStatus]?.textClass
                                   }`}
                                 >
@@ -2536,7 +2785,7 @@ export function AdminLayout({
                                   type="button"
                                   disabled={savingGuests}
                                   onClick={() => handleRemoveGuest(g.id)}
-                                  className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-slate-500 hover:text-rose-600 bg-slate-50 hover:bg-rose-50 border border-slate-200 rounded-lg cursor-pointer"
+                                  className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 bg-slate-50 dark:bg-white/5 hover:bg-rose-50 dark:hover:bg-rose-500/15 border border-slate-200 dark:border-white/15 rounded-lg cursor-pointer"
                                   title="Xóa khách mời"
                                 >
                                   <Trash2 className="w-4 h-4" />
@@ -2547,10 +2796,10 @@ export function AdminLayout({
                         </div>
 
                         {/* Desktop Table View (>= md) */}
-                        <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-xl">
+                        <div className="hidden md:block overflow-x-auto border border-slate-200 dark:border-white/10 rounded-xl">
                           <table className="w-full text-left border-collapse">
                           <thead>
-                            <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                            <tr className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-600 dark:text-slate-300">
                               <th className="py-3 px-4">Khách mời</th>
                               <th className="py-3 px-4">Nhóm</th>
                               <th className="py-3 px-4">Đơn vị &amp; Chức danh</th>
@@ -2559,29 +2808,29 @@ export function AdminLayout({
                               <th className="py-3 px-4 text-right">Xóa</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-100 text-xs">
+                          <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
                             {filteredWorkspaceGuests.map((g) => (
-                              <tr key={g.id} className="hover:bg-slate-50/70">
+                              <tr key={g.id} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
                                 <td className="py-3 px-4">
-                                  <div className="font-bold text-slate-900">{g.fullName}</div>
+                                  <div className="font-bold text-slate-900 dark:text-white">{g.fullName}</div>
                                   {g.note && (
-                                    <div className="text-[11px] text-slate-500 mt-0.5">
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                                       {g.note}
                                     </div>
                                   )}
                                 </td>
                                 <td className="py-3 px-4 whitespace-nowrap">
-                                  <span className="px-2 py-0.5 font-semibold rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                  <span className="px-2 py-0.5 font-semibold rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-400/30">
                                     {g.guestType}
                                   </span>
                                 </td>
-                                <td className="py-3 px-4 text-slate-700">
+                                <td className="py-3 px-4 text-slate-700 dark:text-slate-300">
                                   <div>{g.title || '—'}</div>
-                                  <div className="text-slate-500">{g.organization || ''}</div>
+                                  <div className="text-slate-500 dark:text-slate-400">{g.organization || ''}</div>
                                 </td>
-                                <td className="py-3 px-4 text-slate-600">
+                                <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
                                   <div>{g.phone || '—'}</div>
-                                  <div className="text-slate-500">{g.email || ''}</div>
+                                  <div className="text-slate-500 dark:text-slate-400">{g.email || ''}</div>
                                 </td>
                                 <td className="py-3 px-4 whitespace-nowrap">
                                   <select
@@ -2593,7 +2842,7 @@ export function AdminLayout({
                                         e.target.value as GuestRsvpStatus
                                       )
                                     }
-                                    className={`px-2.5 py-1 text-xs font-semibold bg-white border border-slate-200 rounded-md cursor-pointer ${
+                                    className={`px-2.5 py-1 text-xs font-semibold bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-md cursor-pointer ${
                                       GUEST_RSVP_META[g.rsvpStatus]?.textClass
                                     }`}
                                   >
@@ -2608,7 +2857,7 @@ export function AdminLayout({
                                     type="button"
                                     disabled={savingGuests}
                                     onClick={() => handleRemoveGuest(g.id)}
-                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer"
+                                    className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 rounded-md cursor-pointer"
                                     title="Xóa khách mời"
                                   >
                                     <Trash2 className="w-4 h-4" />
@@ -2627,16 +2876,16 @@ export function AdminLayout({
                 {/* TAB 3: PARTICIPANTS REGISTERED FOR THIS SPECIFIC EVENT */}
                 {workspaceTab === 'participants' && (
                   <div className="p-5 sm:p-6 space-y-5">
-                    <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="p-4 rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-400/25 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                       <div className="flex items-start gap-3">
-                        <QrCode className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
+                        <QrCode className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
                         <div>
-                          <div className="text-xs font-bold text-slate-900">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white">
                             Check-in nhanh mã QR cho sự kiện này
                           </div>
-                          <div className="text-[11px] text-slate-600">
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300">
                             Chỉ đối chiếu với danh sách người đã đăng ký của{' '}
-                            <strong>{workspaceEvent.title}</strong>.
+                            <strong className="dark:text-white">{workspaceEvent.title}</strong>.
                           </div>
                         </div>
                       </div>
@@ -2646,7 +2895,7 @@ export function AdminLayout({
                           value={wsQrInput}
                           onChange={(e) => setWsQrInput(e.target.value)}
                           placeholder="Nhập mã EF-XXXX-XXXX..."
-                          className="min-h-[40px] flex-1 px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                          className="min-h-[40px] flex-1 px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         />
                         <button
                           type="submit"
@@ -2667,7 +2916,7 @@ export function AdminLayout({
                             value={wsParticipantSearch}
                             onChange={(e) => setWsParticipantSearch(e.target.value)}
                             placeholder="Tìm tên, email, SĐT, mã QR..."
-                            className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                            className="pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                           />
                         </div>
                         <select
@@ -2677,7 +2926,7 @@ export function AdminLayout({
                               e.target.value as 'all' | RegistrationStatus
                             )
                           }
-                          className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg"
+                          className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         >
                           <option value="all">Tất cả trạng thái</option>
                           <option value="confirmed">Đã xác nhận</option>
@@ -2690,7 +2939,7 @@ export function AdminLayout({
                       <button
                         type="button"
                         onClick={() => handleExportCsv(filteredWorkspaceRegs, workspaceEvent.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 border border-slate-200 dark:border-white/15 rounded-lg cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>Xuất CSV sự kiện</span>
@@ -2698,7 +2947,7 @@ export function AdminLayout({
                     </div>
 
                     {filteredWorkspaceRegs.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
+                      <div className="rounded-xl border border-dashed border-slate-200 dark:border-white/15 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                         Chưa có người tham gia nào đăng ký sự kiện này.
                       </div>
                     ) : (
@@ -2710,14 +2959,14 @@ export function AdminLayout({
                             return (
                               <div
                                 key={reg.id}
-                                className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5 text-xs"
+                                className="p-4 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-950/60 space-y-2.5 text-xs"
                               >
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="min-w-0">
-                                    <div className="font-bold text-sm text-slate-900">
+                                    <div className="font-bold text-sm text-slate-900 dark:text-white">
                                       {reg.guestName}
                                     </div>
-                                    <div className="font-mono text-[11px] font-semibold text-indigo-700 mt-0.5">
+                                    <div className="font-mono text-[11px] font-semibold text-indigo-700 dark:text-indigo-400 mt-0.5">
                                       {reg.ticketCode}
                                     </div>
                                   </div>
@@ -2725,15 +2974,15 @@ export function AdminLayout({
                                     {statusMeta.label}
                                   </span>
                                 </div>
-                                <div className="text-slate-600">
+                                <div className="text-slate-600 dark:text-slate-400">
                                   {reg.guestEmail} · {reg.guestPhone}
                                 </div>
                                 {reg.note && (
-                                  <div className="text-[11px] text-slate-500 bg-slate-50 px-2.5 py-1.5 rounded-lg">
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/80 px-2.5 py-1.5 rounded-lg">
                                     {reg.note}
                                   </div>
                                 )}
-                                <div className="text-[11px] text-slate-400 tabular-nums">
+                                <div className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
                                   {reg.checkedInAt
                                     ? `Check-in: ${formatDateTimeVN(reg.checkedInAt)}`
                                     : `ĐK: ${formatShortDateVN(reg.registeredAt)}`}
@@ -2744,7 +2993,7 @@ export function AdminLayout({
                                       type="button"
                                       disabled={Boolean(pendingRegIds[reg.id])}
                                       onClick={() => handleStatusChange(reg, 'attended')}
-                                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg cursor-pointer disabled:opacity-60"
+                                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-transparent dark:border-emerald-400/25 rounded-lg cursor-pointer disabled:opacity-60"
                                     >
                                       {pendingRegIds[reg.id] ? (
                                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2763,7 +3012,7 @@ export function AdminLayout({
                                         e.target.value as RegistrationStatus
                                       )
                                     }
-                                    className="flex-1 min-h-[40px] px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg cursor-pointer disabled:opacity-60"
+                                    className="flex-1 min-h-[40px] px-3 py-1.5 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-lg cursor-pointer disabled:opacity-60"
                                   >
                                     <option value="pending">Chờ duyệt</option>
                                     <option value="confirmed">Đã xác nhận</option>
@@ -2777,10 +3026,10 @@ export function AdminLayout({
                         </div>
 
                         {/* Desktop Table View (>= md) */}
-                        <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-xl">
+                        <div className="hidden md:block overflow-x-auto border border-slate-200 dark:border-white/10 rounded-xl">
                           <table className="w-full text-left border-collapse">
                           <thead>
-                            <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                            <tr className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-600 dark:text-slate-300">
                               <th className="py-3 px-4">Mã QR</th>
                               <th className="py-3 px-4">Người tham gia</th>
                               <th className="py-3 px-4">Ghi chú đăng ký</th>
@@ -2788,30 +3037,30 @@ export function AdminLayout({
                               <th className="py-3 px-4 text-right">Cập nhật</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-100 text-xs">
+                          <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
                             {filteredWorkspaceRegs.map((reg) => {
                               const statusMeta = REGISTRATION_STATUS_META[reg.status];
                               return (
-                                <tr key={reg.id} className="hover:bg-slate-50/70">
-                                  <td className="py-3 px-4 font-mono font-bold text-slate-800 whitespace-nowrap">
+                                <tr key={reg.id} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
+                                  <td className="py-3 px-4 font-mono font-bold text-slate-800 dark:text-indigo-300 whitespace-nowrap">
                                     {reg.ticketCode}
                                   </td>
                                   <td className="py-3 px-4">
-                                    <div className="font-semibold text-slate-900">
+                                    <div className="font-semibold text-slate-900 dark:text-white">
                                       {reg.guestName}
                                     </div>
-                                    <div className="text-slate-500">
+                                    <div className="text-slate-500 dark:text-slate-400">
                                       {reg.guestEmail} · {reg.guestPhone}
                                     </div>
                                   </td>
-                                  <td className="py-3 px-4 text-slate-600 max-w-xs">
+                                  <td className="py-3 px-4 text-slate-600 dark:text-slate-300 max-w-xs">
                                     {reg.note || '—'}
                                   </td>
                                   <td className="py-3 px-4 whitespace-nowrap">
                                     <div className={`font-semibold ${statusMeta.textClass}`}>
                                       {statusMeta.label}
                                     </div>
-                                    <div className="text-[11px] text-slate-400">
+                                    <div className="text-[11px] text-slate-400 dark:text-slate-500">
                                       {reg.checkedInAt
                                         ? `Check-in: ${formatDateTimeVN(reg.checkedInAt)}`
                                         : `ĐK: ${formatShortDateVN(reg.registeredAt)}`}
@@ -2824,7 +3073,7 @@ export function AdminLayout({
                                           type="button"
                                           disabled={Boolean(pendingRegIds[reg.id])}
                                           onClick={() => handleStatusChange(reg, 'attended')}
-                                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer disabled:opacity-60"
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-transparent dark:border-emerald-400/25 rounded-md cursor-pointer disabled:opacity-60"
                                         >
                                           {pendingRegIds[reg.id] ? (
                                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2843,7 +3092,7 @@ export function AdminLayout({
                                             e.target.value as RegistrationStatus
                                           )
                                         }
-                                        className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md cursor-pointer disabled:opacity-60"
+                                        className="px-2 py-1 text-xs bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-md cursor-pointer disabled:opacity-60"
                                       >
                                         <option value="pending">Chờ duyệt</option>
                                         <option value="confirmed">Đã xác nhận</option>
@@ -2870,18 +3119,18 @@ export function AdminLayout({
           {/* SECTION 3: GLOBAL PARTICIPANTS & QR CHECK-IN */}
           {section === 'registrations' && (
             <div className="space-y-5">
-              <div className="bg-white border border-indigo-200 rounded-xl p-5 space-y-4">
+              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-indigo-200 dark:border-indigo-400/25 rounded-xl p-5 space-y-4">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                    <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
                       <QrCode className="w-5 h-5" />
                     </div>
                     <div>
-                      <h2 className="text-sm font-bold text-slate-900">
+                      <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                         Check-in nhanh bằng mã QR toàn hệ thống
                       </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Nhập mã xác nhận (ví dụ <code className="font-mono">EF-8421-TECH</code>)
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Nhập mã xác nhận (ví dụ <code className="font-mono dark:text-indigo-300">EF-8421-TECH</code>)
                         hoặc dán chuỗi JSON từ mã QR của người tham gia để ghi nhận check-in.
                       </p>
                     </div>
@@ -2893,7 +3142,7 @@ export function AdminLayout({
                       value={qrInput}
                       onChange={(e) => setQrInput(e.target.value)}
                       placeholder="Nhập mã EF-XXXX-XXXX..."
-                      className="min-h-[42px] flex-1 lg:w-64 px-3.5 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                      className="min-h-[42px] flex-1 lg:w-64 px-3.5 py-2 text-sm font-mono bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                     />
                     <button
                       type="submit"
@@ -2911,14 +3160,14 @@ export function AdminLayout({
                 </div>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="p-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl overflow-hidden">
+                <div className="p-4 border-b border-slate-200 dark:border-white/10 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
                   <div className="flex flex-col sm:flex-row flex-wrap gap-2.5">
                     <select
                       aria-label="Lọc theo sự kiện"
                       value={regEventFilter}
                       onChange={(e) => setRegEventFilter(e.target.value)}
-                      className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 max-w-xs"
+                      className="px-3 py-2 text-xs font-medium bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 max-w-xs"
                     >
                       <option value="all">Tất cả sự kiện ({events.length})</option>
                       {events.map((ev) => (
@@ -2928,7 +3177,7 @@ export function AdminLayout({
                       ))}
                     </select>
 
-                    <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+                    <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950/70 border border-transparent dark:border-white/10 rounded-lg overflow-x-auto">
                       {(
                         [
                           { key: 'all', label: 'Tất cả' },
@@ -2944,8 +3193,8 @@ export function AdminLayout({
                           onClick={() => setRegStatusFilter(tabItem.key)}
                           className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                             regStatusFilter === tabItem.key
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
+                              ? 'bg-white dark:bg-indigo-500/25 text-slate-900 dark:text-white shadow-xs dark:border dark:border-indigo-400/35'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                           }`}
                         >
                           {tabItem.label}
@@ -2962,7 +3211,7 @@ export function AdminLayout({
                         value={regSearch}
                         onChange={(e) => setRegSearch(e.target.value)}
                         placeholder="Tìm tên, email, mã QR..."
-                        className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                        className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                       />
                     </div>
                     <button
@@ -2973,7 +3222,7 @@ export function AdminLayout({
                           regEventFilter === 'all' ? 'tat-ca-su-kien' : regEventFilter
                         )
                       }
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 border border-slate-200 dark:border-white/15 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>Xuất CSV (UTF-8)</span>
@@ -2982,23 +3231,23 @@ export function AdminLayout({
                 </div>
 
                 {filteredRegistrations.length === 0 ? (
-                  <div className="p-8 sm:p-10 text-center text-sm text-slate-500">
+                  <div className="p-8 sm:p-10 text-center text-sm text-slate-500 dark:text-slate-400">
                     Không tìm thấy lượt đăng ký phù hợp.
                   </div>
                 ) : (
                   <>
                     {/* Mobile Card View (< md) */}
-                    <div className="md:hidden divide-y divide-slate-100">
+                    <div className="md:hidden divide-y divide-slate-100 dark:divide-white/10">
                       {filteredRegistrations.map((reg) => {
                         const statusMeta = REGISTRATION_STATUS_META[reg.status];
                         return (
                           <div key={reg.id} className="p-4 space-y-2.5 text-xs">
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
-                                <div className="font-bold text-sm text-slate-900">
+                                <div className="font-bold text-sm text-slate-900 dark:text-white">
                                   {reg.guestName}
                                 </div>
-                                <div className="font-mono text-[11px] font-semibold text-indigo-700 mt-0.5">
+                                <div className="font-mono text-[11px] font-semibold text-indigo-700 dark:text-indigo-400 mt-0.5">
                                   {reg.ticketCode}
                                 </div>
                               </div>
@@ -3006,18 +3255,18 @@ export function AdminLayout({
                                 {statusMeta.label}
                               </span>
                             </div>
-                            <div className="text-slate-700 font-medium line-clamp-1">
+                            <div className="text-slate-700 dark:text-slate-200 font-medium line-clamp-1">
                               {reg.eventTitle}
                             </div>
-                            <div className="text-slate-500">
+                            <div className="text-slate-500 dark:text-slate-400">
                               {reg.guestEmail} · {reg.guestPhone}
                             </div>
                             {reg.note && (
-                              <div className="text-[11px] text-slate-500 bg-slate-50 px-2.5 py-1.5 rounded-lg">
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/60 px-2.5 py-1.5 rounded-lg">
                                 {reg.note}
                               </div>
                             )}
-                            <div className="text-[11px] text-slate-400 tabular-nums">
+                            <div className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
                               {reg.checkedInAt
                                 ? `Check-in: ${formatDateTimeVN(reg.checkedInAt)}`
                                 : `ĐK: ${formatShortDateVN(reg.registeredAt)}`}
@@ -3028,7 +3277,7 @@ export function AdminLayout({
                                   type="button"
                                   disabled={Boolean(pendingRegIds[reg.id])}
                                   onClick={() => handleStatusChange(reg, 'attended')}
-                                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg cursor-pointer disabled:opacity-60"
+                                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-transparent dark:border-emerald-400/25 rounded-lg cursor-pointer disabled:opacity-60"
                                 >
                                   {pendingRegIds[reg.id] ? (
                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -3045,7 +3294,7 @@ export function AdminLayout({
                                 onChange={(e) =>
                                   handleStatusChange(reg, e.target.value as RegistrationStatus)
                                 }
-                                className="flex-1 min-h-[40px] px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 cursor-pointer disabled:opacity-60"
+                                className="flex-1 min-h-[40px] px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 cursor-pointer disabled:opacity-60"
                               >
                                 <option value="pending">Chờ duyệt</option>
                                 <option value="confirmed">Đã xác nhận</option>
@@ -3062,7 +3311,7 @@ export function AdminLayout({
                     <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                        <tr className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-600 dark:text-slate-300">
                           <th className="py-3 px-4">Mã QR</th>
                           <th className="py-3 px-4">Người tham gia</th>
                           <th className="py-3 px-4">Sự kiện đăng ký</th>
@@ -3070,26 +3319,26 @@ export function AdminLayout({
                           <th className="py-3 px-4 text-right">Thao tác</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100 text-sm">
+                      <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-sm">
                         {filteredRegistrations.map((reg) => {
                           const statusMeta = REGISTRATION_STATUS_META[reg.status];
                           return (
-                            <tr key={reg.id} className="hover:bg-slate-50/70">
-                              <td className="py-3 px-4 font-mono text-xs font-bold text-slate-800 whitespace-nowrap">
+                            <tr key={reg.id} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
+                              <td className="py-3 px-4 font-mono text-xs font-bold text-slate-800 dark:text-indigo-300 whitespace-nowrap">
                                 {reg.ticketCode}
                               </td>
                               <td className="py-3 px-4">
-                                <div className="font-semibold text-slate-900">{reg.guestName}</div>
-                                <div className="text-xs text-slate-500">
+                                <div className="font-semibold text-slate-900 dark:text-white">{reg.guestName}</div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400">
                                   {reg.guestEmail} · {reg.guestPhone}
                                 </div>
                               </td>
                               <td className="py-3 px-4">
-                                <div className="text-slate-800 font-medium max-w-[260px] truncate">
+                                <div className="text-slate-800 dark:text-slate-200 font-medium max-w-[260px] truncate">
                                   {reg.eventTitle}
                                 </div>
                                 {reg.note && (
-                                  <div className="text-xs text-slate-500 truncate max-w-[260px]">
+                                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
                                     {reg.note}
                                   </div>
                                 )}
@@ -3098,7 +3347,7 @@ export function AdminLayout({
                                 <div className={`text-xs font-semibold ${statusMeta.textClass}`}>
                                   {statusMeta.label}
                                 </div>
-                                <div className="text-[11px] text-slate-400 tabular-nums">
+                                <div className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
                                   {reg.checkedInAt
                                     ? `Check-in: ${formatDateTimeVN(reg.checkedInAt)}`
                                     : `ĐK: ${formatShortDateVN(reg.registeredAt)}`}
@@ -3111,7 +3360,7 @@ export function AdminLayout({
                                       type="button"
                                       disabled={Boolean(pendingRegIds[reg.id])}
                                       onClick={() => handleStatusChange(reg, 'attended')}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer disabled:opacity-60"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-transparent dark:border-emerald-400/25 rounded-md cursor-pointer disabled:opacity-60"
                                     >
                                       {pendingRegIds[reg.id] ? (
                                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -3128,7 +3377,7 @@ export function AdminLayout({
                                     onChange={(e) =>
                                       handleStatusChange(reg, e.target.value as RegistrationStatus)
                                     }
-                                    className="px-2 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-indigo-600 cursor-pointer disabled:opacity-60"
+                                    className="px-2 py-1.5 text-xs font-medium bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-md focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 cursor-pointer disabled:opacity-60"
                                   >
                                     <option value="pending">Chờ duyệt</option>
                                     <option value="confirmed">Đã xác nhận</option>
@@ -3151,92 +3400,469 @@ export function AdminLayout({
 
           {/* SECTION 4: USERS */}
           {section === 'users' && (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="p-4 border-b border-slate-200 flex items-center justify-between">
-                <h2 className="text-sm font-bold text-slate-900">
-                  Danh sách tài khoản hệ thống (User &amp; Admin)
-                </h2>
-                <span className="text-xs text-slate-500 tabular-nums">
-                  {users.length} tài khoản
-                </span>
-              </div>
-              {/* Mobile Card View (< md) */}
-              <div className="md:hidden divide-y divide-slate-100">
-                {users.map((u) => (
-                  <div key={u.uid} className="p-4 space-y-1.5 text-xs">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="font-bold text-sm text-slate-900">{u.fullName}</div>
-                        {u.organization && (
-                          <div className="text-slate-500 flex items-center gap-1 mt-0.5">
-                            <Building2 className="w-3 h-3 shrink-0" />
-                            <span className="truncate">{u.organization}</span>
-                          </div>
-                        )}
-                      </div>
-                      <span
-                        className={`px-2 py-0.5 font-semibold rounded-md shrink-0 ${
-                          u.role === 'admin'
-                            ? 'bg-indigo-50 text-indigo-700'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        {u.role === 'admin' ? 'Admin' : 'User'}
-                      </span>
-                    </div>
-                    <div className="text-slate-600 truncate">{u.email}</div>
-                    <div className="flex items-center justify-between text-slate-500 tabular-nums pt-0.5">
-                      <span>{u.phone || 'Chưa có SĐT'}</span>
-                      <span>Tạo: {formatShortDateVN(u.createdAt)}</span>
-                    </div>
+            <div className="space-y-4">
+              {/* Filter & Search Bar */}
+              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4 space-y-3.5">
+                <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Quản lý tài khoản hệ thống
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Tìm kiếm, phân quyền vai trò và kiểm soát trạng thái truy cập tài khoản người dùng trên Cloud Firestore.
+                    </p>
                   </div>
-                ))}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-slate-200 font-semibold tabular-nums">
+                      <Users className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                      <span>Tổng: {users.length}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300 font-semibold tabular-nums">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      <span>Hoạt động: {userStats.activeCount}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200/80 dark:border-rose-400/30 text-rose-700 dark:text-rose-300 font-semibold tabular-nums">
+                      <Lock className="w-3 h-3" />
+                      <span>Đã khóa: {userStats.lockedCount}</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Tìm theo tên hiển thị, email, SĐT hoặc đơn vị..."
+                      aria-label="Tìm kiếm người dùng theo tên hiển thị hoặc email"
+                      className="w-full h-10 pl-9 pr-9 text-sm bg-slate-50/70 dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:bg-white dark:focus:bg-slate-950 focus:border-indigo-500"
+                    />
+                    {userSearch && (
+                      <button
+                        type="button"
+                        aria-label="Xóa từ khóa tìm kiếm"
+                        onClick={() => setUserSearch('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5">
+                    <div className="relative flex-1 sm:flex-initial">
+                      <Filter className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <select
+                        value={userRoleFilter}
+                        onChange={(e) =>
+                          setUserRoleFilter(e.target.value as 'all' | AssignableUserRole)
+                        }
+                        aria-label="Lọc theo vai trò"
+                        className="w-full sm:w-52 h-10 pl-8 pr-3 text-xs sm:text-sm bg-slate-50/70 dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                      >
+                        <option value="all">Tất cả vai trò</option>
+                        {USER_ROLE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <select
+                      value={userStatusFilter}
+                      onChange={(e) =>
+                        setUserStatusFilter(e.target.value as 'all' | UserAccountStatus)
+                      }
+                      aria-label="Lọc theo trạng thái tài khoản"
+                      className="flex-1 sm:flex-initial sm:w-44 h-10 px-3 text-xs sm:text-sm bg-slate-50/70 dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                    >
+                      <option value="all">Tất cả trạng thái</option>
+                      <option value="active">Hoạt động</option>
+                      <option value="locked">Đã khóa</option>
+                    </select>
+
+                    {(userSearch || userRoleFilter !== 'all' || userStatusFilter !== 'all') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserSearch('');
+                          setUserRoleFilter('all');
+                          setUserStatusFilter('all');
+                        }}
+                        className="h-10 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Đặt lại</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
-              {/* Desktop Table View (>= md) */}
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                      <th className="py-3 px-4">Họ tên &amp; Đơn vị</th>
-                      <th className="py-3 px-4">Email</th>
-                      <th className="py-3 px-4">Số điện thoại</th>
-                      <th className="py-3 px-4">Vai trò</th>
-                      <th className="py-3 px-4">Ngày tạo</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {users.map((u) => (
-                      <tr key={u.uid} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900">{u.fullName}</div>
-                          {u.organization && (
-                            <div className="text-xs text-slate-500 flex items-center gap-1">
-                              <Building2 className="w-3 h-3" />
-                              <span>{u.organization}</span>
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-slate-600">{u.email}</td>
-                        <td className="py-3 px-4 text-slate-600 tabular-nums">
-                          {u.phone || '—'}
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`text-xs font-semibold ${
-                              u.role === 'admin' ? 'text-indigo-700' : 'text-slate-700'
+              {/* Users List Container */}
+              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl overflow-hidden">
+                <div className="p-4 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Danh sách người dùng
+                  </h3>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    Hiển thị {filteredUsers.length} / {users.length} tài khoản
+                  </span>
+                </div>
+
+                {filteredUsers.length === 0 ? (
+                  <div className="p-10 text-center space-y-2">
+                    <Users className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      Không tìm thấy tài khoản phù hợp
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Hãy thử thay đổi từ khóa tìm kiếm hoặc điều chỉnh bộ lọc vai trò / trạng thái.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Mobile Card View (< md) */}
+                    <div className="md:hidden divide-y divide-slate-100 dark:divide-white/10">
+                      {filteredUsers.map((u) => {
+                        const roleVal = normalizeUserRole(u.role);
+                        const roleMeta = getUserRoleMeta(u.role);
+                        const statusVal = normalizeUserStatus(u.status);
+                        const statusMeta = getUserStatusMeta(u.status);
+                        const isLocked = statusVal === 'locked';
+                        const isProtectedAdmin = isAdminEmail(u.email);
+                        const isSelf = u.uid === currentUser.uid;
+                        const roleDisabled = isProtectedAdmin || isSelf || savingUserRole;
+                        const lockDisabled = isProtectedAdmin || isSelf || savingUserStatus;
+
+                        return (
+                          <div
+                            key={u.uid}
+                            className={`p-4 space-y-3 text-xs ${
+                              isLocked ? 'bg-rose-50/35 dark:bg-rose-950/15' : ''
                             }`}
                           >
-                            {u.role === 'admin' ? 'Quản trị viên (Admin)' : 'Người dùng (User)'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-slate-500 tabular-nums whitespace-nowrap">
-                          {formatShortDateVN(u.createdAt)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                            <div className="flex items-start justify-between gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedUserId(u.uid)}
+                                className="flex items-start gap-2.5 min-w-0 text-left cursor-pointer group"
+                              >
+                                <span
+                                  className={`w-9 h-9 rounded-xl text-xs font-bold flex items-center justify-center shrink-0 ${
+                                    isLocked
+                                      ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                                      : roleVal === 'admin'
+                                      ? 'bg-indigo-600 text-white'
+                                      : roleVal === 'organizer'
+                                      ? 'bg-sky-600 text-white'
+                                      : 'bg-slate-900 text-white dark:bg-slate-700'
+                                  }`}
+                                >
+                                  {u.fullName.trim().charAt(0).toUpperCase() || 'U'}
+                                </span>
+                                <span className="min-w-0">
+                                  <span className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-300 transition-colors block truncate">
+                                    {u.fullName}
+                                  </span>
+                                  <span className="text-slate-600 dark:text-slate-300 truncate block">
+                                    {u.email}
+                                  </span>
+                                </span>
+                              </button>
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md border shrink-0 ${statusMeta.badgeClass}`}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} />
+                                <span>{statusMeta.label}</span>
+                              </span>
+                            </div>
+
+                            {u.organization && (
+                              <div className="text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                                <Building2 className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{u.organization}</span>
+                              </div>
+                            )}
+
+                            {isLocked && u.lockedReason && (
+                              <div className="px-2.5 py-1.5 rounded-lg bg-rose-50/90 dark:bg-rose-500/10 border border-rose-200/80 dark:border-rose-400/25 text-[11px] text-rose-700 dark:text-rose-300">
+                                Lý do khóa: {u.lockedReason}
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 tabular-nums">
+                              <span>{u.phone || 'Chưa có SĐT'}</span>
+                              <span>Tạo: {formatShortDateVN(u.createdAt)}</span>
+                            </div>
+
+                            <div className="pt-2 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 flex-1 min-w-[160px]">
+                                <select
+                                  value={roleVal}
+                                  disabled={roleDisabled}
+                                  onChange={(e) =>
+                                    requestUserRoleChange(u, e.target.value as AssignableUserRole)
+                                  }
+                                  aria-label={`Phân quyền vai trò cho ${u.fullName}`}
+                                  className={`w-full h-8 px-2 text-xs font-semibold rounded-lg border bg-white dark:bg-slate-950/75 border-slate-200 dark:border-white/15 focus:outline-none focus:border-indigo-500 ${
+                                    roleDisabled
+                                      ? 'opacity-65 cursor-not-allowed text-slate-500 dark:text-slate-400'
+                                      : `${roleMeta.textClass} cursor-pointer`
+                                  }`}
+                                >
+                                  {USER_ROLE_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedUserId(u.uid)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200 dark:border-indigo-400/35 rounded-lg cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Chi tiết</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={lockDisabled}
+                                  onClick={() => requestUserLockToggle(u)}
+                                  title={
+                                    isProtectedAdmin
+                                      ? 'Không thể khóa Quản trị viên gốc'
+                                      : isSelf
+                                      ? 'Không thể tự khóa chính mình'
+                                      : isLocked
+                                      ? 'Mở khóa tài khoản'
+                                      : 'Khóa tài khoản'
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                    isLocked
+                                      ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30'
+                                      : 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-400/30'
+                                  }`}
+                                >
+                                  {isLocked ? (
+                                    <>
+                                      <Unlock className="w-3.5 h-3.5" />
+                                      <span>Mở khóa</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Lock className="w-3.5 h-3.5" />
+                                      <span>Khóa</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop Table View (>= md) */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                            <th className="py-3 px-4">Người dùng &amp; Đơn vị</th>
+                            <th className="py-3 px-4">Liên hệ</th>
+                            <th className="py-3 px-4">Vai trò (Phân quyền)</th>
+                            <th className="py-3 px-4">Trạng thái</th>
+                            <th className="py-3 px-4">Ngày tạo</th>
+                            <th className="py-3 px-4 text-right">Thao tác</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-sm">
+                          {filteredUsers.map((u) => {
+                            const roleVal = normalizeUserRole(u.role);
+                            const roleMeta = getUserRoleMeta(u.role);
+                            const statusVal = normalizeUserStatus(u.status);
+                            const statusMeta = getUserStatusMeta(u.status);
+                            const isLocked = statusVal === 'locked';
+                            const isProtectedAdmin = isAdminEmail(u.email);
+                            const isSelf = u.uid === currentUser.uid;
+                            const roleDisabled = isProtectedAdmin || isSelf || savingUserRole;
+                            const lockDisabled = isProtectedAdmin || isSelf || savingUserStatus;
+
+                            return (
+                              <tr
+                                key={u.uid}
+                                className={`hover:bg-slate-50/70 dark:hover:bg-white/5 transition-colors ${
+                                  isLocked ? 'bg-rose-50/25 dark:bg-rose-950/10' : ''
+                                }`}
+                              >
+                                <td className="py-3 px-4">
+                                  <div className="flex items-center gap-3">
+                                    <span
+                                      className={`w-9 h-9 rounded-xl text-xs font-bold flex items-center justify-center shrink-0 ${
+                                        isLocked
+                                          ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                                          : roleVal === 'admin'
+                                          ? 'bg-indigo-600 text-white'
+                                          : roleVal === 'organizer'
+                                          ? 'bg-sky-600 text-white'
+                                          : 'bg-slate-900 text-white dark:bg-slate-700'
+                                      }`}
+                                    >
+                                      {u.fullName.trim().charAt(0).toUpperCase() || 'U'}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedUserId(u.uid)}
+                                          className="font-semibold text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors cursor-pointer text-left truncate"
+                                        >
+                                          {u.fullName}
+                                        </button>
+                                        {isProtectedAdmin && (
+                                          <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-400/30">
+                                            Gốc
+                                          </span>
+                                        )}
+                                        {isSelf && !isProtectedAdmin && (
+                                          <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300">
+                                            Bạn
+                                          </span>
+                                        )}
+                                      </div>
+                                      {u.organization && (
+                                        <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
+                                          <Building2 className="w-3 h-3 shrink-0" />
+                                          <span className="truncate max-w-[200px]">
+                                            {u.organization}
+                                          </span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="py-3 px-4">
+                                  <div className="text-slate-700 dark:text-slate-200 text-xs font-medium">
+                                    {u.email}
+                                  </div>
+                                  <div className="text-slate-500 dark:text-slate-400 text-xs tabular-nums mt-0.5">
+                                    {u.phone || 'Chưa có SĐT'}
+                                  </div>
+                                </td>
+
+                                <td className="py-3 px-4">
+                                  <select
+                                    value={roleVal}
+                                    disabled={roleDisabled}
+                                    onChange={(e) =>
+                                      requestUserRoleChange(
+                                        u,
+                                        e.target.value as AssignableUserRole
+                                      )
+                                    }
+                                    title={
+                                      isProtectedAdmin
+                                        ? 'Tài khoản Quản trị viên gốc được bảo vệ'
+                                        : isSelf
+                                        ? 'Không thể tự hạ quyền của chính mình'
+                                        : 'Đổi vai trò tài khoản'
+                                    }
+                                    aria-label={`Đổi vai trò cho ${u.fullName}`}
+                                    className={`h-8 px-2.5 text-xs font-semibold rounded-lg border bg-white dark:bg-slate-950/75 border-slate-200 dark:border-white/15 focus:outline-none focus:border-indigo-500 ${
+                                      roleDisabled
+                                        ? 'opacity-70 cursor-not-allowed text-slate-500 dark:text-slate-400'
+                                        : `${roleMeta.textClass} cursor-pointer`
+                                    }`}
+                                  >
+                                    {USER_ROLE_OPTIONS.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </td>
+
+                                <td className="py-3 px-4">
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full border whitespace-nowrap ${statusMeta.badgeClass}`}
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`}
+                                    />
+                                    <span>{statusMeta.label}</span>
+                                  </span>
+                                  {isLocked && u.lockedReason && (
+                                    <p
+                                      title={u.lockedReason}
+                                      className="text-[11px] text-rose-600 dark:text-rose-300 mt-1 max-w-[180px] truncate"
+                                    >
+                                      {u.lockedReason}
+                                    </p>
+                                  )}
+                                </td>
+
+                                <td className="py-3 px-4 text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                                  {formatShortDateVN(u.createdAt)}
+                                </td>
+
+                                <td className="py-3 px-4 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedUserId(u.uid)}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border border-indigo-200 dark:border-indigo-400/35 rounded-md cursor-pointer transition-colors"
+                                    >
+                                      <Eye className="w-3.5 h-3.5" />
+                                      <span>Chi tiết</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={lockDisabled}
+                                      onClick={() => requestUserLockToggle(u)}
+                                      title={
+                                        isProtectedAdmin
+                                          ? 'Không thể khóa Quản trị viên gốc'
+                                          : isSelf
+                                          ? 'Không thể tự khóa tài khoản đang đăng nhập'
+                                          : isLocked
+                                          ? 'Mở khóa tài khoản'
+                                          : 'Khóa tài khoản'
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                        isLocked
+                                          ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border-emerald-200 dark:border-emerald-400/30'
+                                          : 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 border-rose-200 dark:border-rose-400/30'
+                                      }`}
+                                    >
+                                      {isLocked ? (
+                                        <>
+                                          <Unlock className="w-3.5 h-3.5" />
+                                          <span>Mở khóa</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Lock className="w-3.5 h-3.5" />
+                                          <span>Khóa</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -3244,12 +3870,12 @@ export function AdminLayout({
           {/* SECTION 5: PUBLIC CONTACT SETTINGS & INQUIRIES */}
           {section === 'contact' && (
             <div className="space-y-6">
-              <div className="max-w-3xl bg-white border border-slate-200 rounded-2xl p-4 sm:p-8">
+              <div className="max-w-3xl bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-4 sm:p-8">
                 <div className="mb-6">
-                  <h2 className="text-lg font-bold text-slate-900">
+                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                     Cấu hình thông tin liên hệ công khai
                   </h2>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                     Số điện thoại, hotline và email tại đây sẽ hiển thị công khai trên trang Liên
                     hệ và chân trang để khách chưa đăng nhập có thể liên hệ trực tiếp với Ban quản
                     trị.
@@ -3259,7 +3885,7 @@ export function AdminLayout({
                 <form onSubmit={handleSavePublicContact} className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Tên nền tảng / Ban tổ chức
                       </label>
                       <input
@@ -3269,11 +3895,11 @@ export function AdminLayout({
                         onChange={(e) =>
                           setContactForm((s) => ({ ...s, organizationName: e.target.value }))
                         }
-                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                        className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Đại diện Ban quản trị
                       </label>
                       <input
@@ -3283,14 +3909,14 @@ export function AdminLayout({
                         onChange={(e) =>
                           setContactForm((s) => ({ ...s, adminName: e.target.value }))
                         }
-                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                        className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                       />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Số điện thoại trực tiếp
                       </label>
                       <div className="relative">
@@ -3302,12 +3928,12 @@ export function AdminLayout({
                           onChange={(e) =>
                             setContactForm((s) => ({ ...s, phone: e.target.value }))
                           }
-                          className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                          className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         />
                       </div>
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Tổng đài / Hotline
                       </label>
                       <input
@@ -3317,11 +3943,11 @@ export function AdminLayout({
                         onChange={(e) =>
                           setContactForm((s) => ({ ...s, hotline: e.target.value }))
                         }
-                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                        className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Email liên hệ chính thức
                       </label>
                       <div className="relative">
@@ -3333,7 +3959,7 @@ export function AdminLayout({
                           onChange={(e) =>
                             setContactForm((s) => ({ ...s, email: e.target.value }))
                           }
-                          className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                          className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                         />
                       </div>
                     </div>
@@ -3341,7 +3967,7 @@ export function AdminLayout({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Địa chỉ văn phòng
                       </label>
                       <input
@@ -3351,11 +3977,11 @@ export function AdminLayout({
                         onChange={(e) =>
                           setContactForm((s) => ({ ...s, officeAddress: e.target.value }))
                         }
-                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                        className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Khung giờ làm việc
                       </label>
                       <input
@@ -3365,12 +3991,12 @@ export function AdminLayout({
                         onChange={(e) =>
                           setContactForm((s) => ({ ...s, workingHours: e.target.value }))
                         }
-                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                        className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                       />
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 flex justify-end">
+                  <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex justify-end">
                     <button
                       type="submit"
                       disabled={savingContact}
@@ -3390,21 +4016,21 @@ export function AdminLayout({
               {/* Incoming Consultation Inquiries from /lien-he */}
               <div
                 id="admin-contact-inquiries"
-                className="max-w-3xl bg-white border border-slate-200 rounded-2xl p-4 sm:p-8 space-y-4 scroll-mt-20"
+                className="max-w-3xl bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-4 sm:p-8 space-y-4 scroll-mt-20"
               >
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
                       Yêu cầu tư vấn từ trang Liên hệ ({contactInquiries.length})
                     </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Đồng bộ trực tiếp từ collection <span className="font-mono">contact_inquiries</span> trên Cloud Firestore.
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Đồng bộ trực tiếp từ collection <span className="font-mono dark:text-indigo-300">contact_inquiries</span> trên Cloud Firestore.
                     </p>
                   </div>
                 </div>
 
                 {contactInquiries.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-4">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
                     Chưa có yêu cầu tư vấn nào được gửi từ trang Liên hệ.
                   </p>
                 ) : (
@@ -3414,27 +4040,27 @@ export function AdminLayout({
                         inq.status === 'resolved'
                           ? {
                               label: 'Đã xử lý',
-                              badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                              badgeClass: 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-400/30',
                             }
                           : inq.status === 'reviewed'
                           ? {
                               label: 'Đã liên hệ',
-                              badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+                              badgeClass: 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-400/30',
                             }
                           : {
                               label: 'Chờ xử lý',
-                              badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+                              badgeClass: 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-400/30',
                             };
 
                       return (
                         <div
                           key={inq.id}
-                          className="p-4 rounded-xl bg-slate-50/70 border border-slate-200/80 space-y-2.5"
+                          className="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 space-y-2.5"
                         >
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-sm font-bold text-slate-900">
+                                <span className="text-sm font-bold text-slate-900 dark:text-white">
                                   {inq.fullName}
                                 </span>
                                 <span
@@ -3442,16 +4068,16 @@ export function AdminLayout({
                                 >
                                   {statusMeta.label}
                                 </span>
-                                <span className="text-[11px] font-mono text-slate-400">
+                                <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
                                   {inq.id}
                                 </span>
                               </div>
 
-                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
                                 {inq.phone && (
                                   <a
                                     href={`tel:${inq.phone.replace(/\s+/g, '')}`}
-                                    className="inline-flex items-center gap-1 font-medium text-slate-700 hover:text-indigo-700 tabular-nums"
+                                    className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 tabular-nums"
                                   >
                                     <Phone className="w-3.5 h-3.5 text-slate-400" />
                                     <span>{inq.phone}</span>
@@ -3460,9 +4086,9 @@ export function AdminLayout({
                                 {inq.email && (
                                   <a
                                     href={`mailto:${inq.email}`}
-                                    className="inline-flex items-center gap-1 font-medium text-indigo-700 hover:text-indigo-800 break-all"
+                                    className="inline-flex items-center gap-1 font-medium text-indigo-700 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 break-all"
                                   >
-                                    <Mail className="w-3.5 h-3.5 text-indigo-500" />
+                                    <Mail className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
                                     <span>{inq.email}</span>
                                   </a>
                                 )}
@@ -3474,7 +4100,7 @@ export function AdminLayout({
 
                             <div className="inline-flex items-center gap-1.5">
                               {updatingInquiryId === inq.id && (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400" />
                               )}
                               <select
                                 aria-label={`Trạng thái yêu cầu ${inq.fullName}`}
@@ -3495,7 +4121,7 @@ export function AdminLayout({
                                     setUpdatingInquiryId(null);
                                   }
                                 }}
-                                className="h-8 px-2.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg cursor-pointer disabled:opacity-60"
+                                className="h-8 px-2.5 text-xs font-semibold bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-lg cursor-pointer disabled:opacity-60"
                               >
                                 <option value="new">Chờ xử lý (Mới tiếp nhận)</option>
                                 <option value="reviewed">Đã liên hệ</option>
@@ -3504,13 +4130,13 @@ export function AdminLayout({
                             </div>
                           </div>
 
-                          <div className="text-xs font-semibold text-indigo-700">
+                          <div className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
                             Chủ đề: {inq.topic}
                           </div>
-                          <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line bg-white/80 border border-slate-200/70 rounded-lg p-3">
+                          <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line bg-white/80 dark:bg-slate-900/80 border border-slate-200/70 dark:border-white/10 rounded-lg p-3">
                             {inq.message}
                           </p>
-                          <div className="text-[11px] text-slate-400 tabular-nums">
+                          <div className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
                             Gửi lúc: {formatDateTimeVN(inq.createdAt)}
                           </div>
                         </div>
@@ -3532,17 +4158,17 @@ export function AdminLayout({
         onClose={() => setEventModalOpen(false)}
         maxWidthClassName="max-w-3xl"
         labelledBy="admin-event-modal-title"
-        backdropClassName="bg-slate-900/50 backdrop-blur-xs p-4"
-        panelClassName="bg-white border border-slate-200 rounded-2xl w-full max-h-[92vh] overflow-y-auto shadow-2xl"
+        backdropClassName="bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs p-4"
+        panelClassName="bg-white dark:bg-slate-900/95 dark:backdrop-blur-2xl border border-slate-200 dark:border-white/15 rounded-2xl w-full max-h-[92vh] overflow-y-auto shadow-2xl"
       >
-            <div className="sticky top-0 z-10 bg-white px-4 sm:px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h2 id="admin-event-modal-title" className="text-base sm:text-lg font-bold text-slate-900">
+            <div className="sticky top-0 z-10 bg-white dark:bg-slate-900/95 backdrop-blur-md px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between">
+              <h2 id="admin-event-modal-title" className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
                 {editingEventId ? 'Chỉnh sửa thông tin sự kiện' : 'Tạo sự kiện mới'}
               </h2>
               <button
                 type="button"
                 onClick={() => setEventModalOpen(false)}
-                className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+                className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10 rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3551,7 +4177,7 @@ export function AdminLayout({
             <form onSubmit={handleSaveEvent} className="p-4 sm:p-6 space-y-5">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Tên sự kiện
                   </label>
                   <input
@@ -3560,11 +4186,11 @@ export function AdminLayout({
                     value={formState.title}
                     onChange={(e) => setFormState((s) => ({ ...s, title: e.target.value }))}
                     placeholder="Ví dụ: Hội thảo AI & Cloud 2026"
-                    className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Loại hình sự kiện
                   </label>
                   <select
@@ -3572,7 +4198,7 @@ export function AdminLayout({
                     onChange={(e) =>
                       setFormState((s) => ({ ...s, category: e.target.value as EventCategory }))
                     }
-                    className="w-full px-3.5 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   >
                     {EVENT_CATEGORIES.map((c) => (
                       <option key={c} value={c}>
@@ -3585,7 +4211,7 @@ export function AdminLayout({
 
               {formState.category === 'Khác' && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Nhập tên loại hình sự kiện cụ thể <span className="text-rose-500">*</span>
                   </label>
                   <input
@@ -3594,13 +4220,13 @@ export function AdminLayout({
                     value={customCategory}
                     onChange={(e) => setCustomCategory(e.target.value)}
                     placeholder="Ví dụ: Ngày hội Gia đình, Giải chạy Marathon, Triển lãm Sản phẩm..."
-                    className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   />
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Mô tả chi tiết
                 </label>
                 <textarea
@@ -3609,7 +4235,7 @@ export function AdminLayout({
                   value={formState.description}
                   onChange={(e) => setFormState((s) => ({ ...s, description: e.target.value }))}
                   placeholder="Nội dung chính, đối tượng tham dự, giá trị nhận được..."
-                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                  className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                 />
               </div>
 
@@ -3639,7 +4265,7 @@ export function AdminLayout({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Địa điểm tổ chức
                   </label>
                   <input
@@ -3647,11 +4273,11 @@ export function AdminLayout({
                     required
                     value={formState.location}
                     onChange={(e) => setFormState((s) => ({ ...s, location: e.target.value }))}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Đơn vị tổ chức
                   </label>
                   <input
@@ -3659,14 +4285,14 @@ export function AdminLayout({
                     required
                     value={formState.organizer}
                     onChange={(e) => setFormState((s) => ({ ...s, organizer: e.target.value }))}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Thời gian bắt đầu
                   </label>
                   <input
@@ -3674,11 +4300,11 @@ export function AdminLayout({
                     required
                     value={formState.startTime}
                     onChange={(e) => setFormState((s) => ({ ...s, startTime: e.target.value }))}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Thời gian kết thúc
                   </label>
                   <input
@@ -3686,14 +4312,14 @@ export function AdminLayout({
                     required
                     value={formState.endTime}
                     onChange={(e) => setFormState((s) => ({ ...s, endTime: e.target.value }))}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Sức chứa tối đa
                   </label>
                   <input
@@ -3705,11 +4331,11 @@ export function AdminLayout({
                     onChange={(e) =>
                       setFormState((s) => ({ ...s, maxSlots: Number(e.target.value) || 1 }))
                     }
-                    className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 tabular-nums"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Trạng thái mở đăng ký
                   </label>
                   <select
@@ -3717,7 +4343,7 @@ export function AdminLayout({
                     onChange={(e) =>
                       setFormState((s) => ({ ...s, status: e.target.value as EventStatus }))
                     }
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   >
                     <option value="ongoing">Mở đăng ký</option>
                     <option value="upcoming">Sắp diễn ra</option>
@@ -3727,7 +4353,7 @@ export function AdminLayout({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Tiến độ kế hoạch
                   </label>
                   <select
@@ -3738,7 +4364,7 @@ export function AdminLayout({
                         planningStatus: e.target.value as PlanningStatus,
                       }))
                     }
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-lg focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   >
                     <option value="pending_review">Chờ duyệt</option>
                     <option value="planning">Đang lên kế hoạch</option>
@@ -3748,46 +4374,46 @@ export function AdminLayout({
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-6 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+              <div className="flex flex-wrap gap-6 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-white/10">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={formState.isPublic !== false}
                     onChange={(e) =>
                       setFormState((s) => ({ ...s, isPublic: e.target.checked }))
                     }
-                    className="w-4 h-4 accent-indigo-600 rounded"
+                    className="w-4 h-4 accent-indigo-600 dark:accent-indigo-500 rounded"
                   />
                   <span>Công khai trên Trang chủ (cho phép người tham gia đăng ký)</span>
                 </label>
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={Boolean(formState.featured)}
                     onChange={(e) =>
                       setFormState((s) => ({ ...s, featured: e.target.checked }))
                     }
-                    className="w-4 h-4 accent-indigo-600 rounded"
+                    className="w-4 h-4 accent-indigo-600 dark:accent-indigo-500 rounded"
                   />
                   <span>Đánh dấu nổi bật</span>
                 </label>
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={formState.organizerVerified !== false}
                     onChange={(e) =>
                       setFormState((s) => ({ ...s, organizerVerified: e.target.checked }))
                     }
-                    className="w-4 h-4 accent-indigo-600 rounded"
+                    className="w-4 h-4 accent-indigo-600 dark:accent-indigo-500 rounded"
                   />
                   <span>Xác thực đơn vị tổ chức</span>
                 </label>
               </div>
 
               {/* Speakers Builder */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-white/10 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-800">Diễn giả / Chủ trì</span>
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100">Diễn giả / Chủ trì</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -3796,7 +4422,7 @@ export function AdminLayout({
                         speakers: [...s.speakers, { name: '', role: '', company: '' }],
                       }))
                     }
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                    className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 cursor-pointer"
                   >
                     + Thêm diễn giả
                   </button>
@@ -3813,7 +4439,7 @@ export function AdminLayout({
                         setFormState((s) => ({ ...s, speakers: next }));
                       }}
                       placeholder="Tên diễn giả"
-                      className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                      className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                     />
                     <input
                       type="text"
@@ -3824,7 +4450,7 @@ export function AdminLayout({
                         setFormState((s) => ({ ...s, speakers: next }));
                       }}
                       placeholder="Chức danh"
-                      className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                      className="sm:col-span-4 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                     />
                     <input
                       type="text"
@@ -3835,7 +4461,7 @@ export function AdminLayout({
                         setFormState((s) => ({ ...s, speakers: next }));
                       }}
                       placeholder="Doanh nghiệp / Đơn vị"
-                      className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                      className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                     />
                     <button
                       type="button"
@@ -3845,7 +4471,7 @@ export function AdminLayout({
                           speakers: s.speakers.filter((_, i) => i !== idx),
                         }))
                       }
-                      className="sm:col-span-1 p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      className="sm:col-span-1 p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
                       aria-label="Xóa diễn giả"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -3855,9 +4481,9 @@ export function AdminLayout({
               </div>
 
               {/* Agenda Builder */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-white/10 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-800">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
                     Lịch trình chi tiết (Agenda)
                   </span>
                   <button
@@ -3868,7 +4494,7 @@ export function AdminLayout({
                         agenda: [...s.agenda, { time: '', title: '', speaker: '' }],
                       }))
                     }
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                    className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 cursor-pointer"
                   >
                     + Thêm mốc giờ
                   </button>
@@ -3885,7 +4511,7 @@ export function AdminLayout({
                         setFormState((s) => ({ ...s, agenda: next }));
                       }}
                       placeholder="09:00 - 10:30"
-                      className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                      className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                     />
                     <input
                       type="text"
@@ -3896,7 +4522,7 @@ export function AdminLayout({
                         setFormState((s) => ({ ...s, agenda: next }));
                       }}
                       placeholder="Nội dung phiên"
-                      className="sm:col-span-5 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                      className="sm:col-span-5 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                     />
                     <input
                       type="text"
@@ -3907,7 +4533,7 @@ export function AdminLayout({
                         setFormState((s) => ({ ...s, agenda: next }));
                       }}
                       placeholder="Diễn giả (tùy chọn)"
-                      className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                      className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                     />
                     <button
                       type="button"
@@ -3917,7 +4543,7 @@ export function AdminLayout({
                           agenda: s.agenda.filter((_, i) => i !== idx),
                         }))
                       }
-                      className="sm:col-span-1 p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      className="sm:col-span-1 p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
                       aria-label="Xóa mốc giờ"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -3927,10 +4553,10 @@ export function AdminLayout({
               </div>
 
               {/* FAQ Builder */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-white/10 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-800 inline-flex items-center gap-1.5">
-                    <HelpCircle className="w-3.5 h-3.5 text-indigo-600" />
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
+                    <HelpCircle className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                     <span>Câu hỏi thường gặp (FAQ)</span>
                   </span>
                   <button
@@ -3941,7 +4567,7 @@ export function AdminLayout({
                         faqs: [...s.faqs, { question: '', answer: '' }],
                       }))
                     }
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                    className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 cursor-pointer"
                   >
                     + Thêm câu hỏi
                   </button>
@@ -3958,7 +4584,7 @@ export function AdminLayout({
                         setFormState((s) => ({ ...s, faqs: next }));
                       }}
                       placeholder="Câu hỏi..."
-                      className="sm:col-span-5 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                      className="sm:col-span-5 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                     />
                     <input
                       type="text"
@@ -3969,7 +4595,7 @@ export function AdminLayout({
                         setFormState((s) => ({ ...s, faqs: next }));
                       }}
                       placeholder="Câu trả lời..."
-                      className="sm:col-span-6 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                      className="sm:col-span-6 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                     />
                     <button
                       type="button"
@@ -3979,7 +4605,7 @@ export function AdminLayout({
                           faqs: s.faqs.filter((_, i) => i !== idx),
                         }))
                       }
-                      className="sm:col-span-1 p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      className="sm:col-span-1 p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
                       aria-label="Xóa câu hỏi"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -3989,22 +4615,22 @@ export function AdminLayout({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Quy định tham gia
                 </label>
                 <input
                   type="text"
                   value={formState.rules}
                   onChange={(e) => setFormState((s) => ({ ...s, rules: e.target.value }))}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600"
+                  className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                 />
               </div>
 
-              <div className="pt-4 border-t border-slate-200 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3">
+              <div className="pt-4 border-t border-slate-200 dark:border-white/10 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3">
                 <button
                   type="button"
                   onClick={() => setEventModalOpen(false)}
-                  className="w-full sm:w-auto min-h-[42px] px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                  className="w-full sm:w-auto min-h-[42px] px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 border border-transparent dark:border-white/10 rounded-lg cursor-pointer"
                 >
                   Hủy
                 </button>
@@ -4063,6 +4689,401 @@ export function AdminLayout({
           void handleConfirmRejectPlanning(note);
         }}
         onCancel={() => setRejectConfirmEvent(null)}
+      />
+
+      {/* User Detail Modal */}
+      <AnimatedModal
+        isOpen={Boolean(selectedUserDetail)}
+        onClose={() => setSelectedUserId(null)}
+        maxWidthClassName="max-w-3xl"
+        labelledBy="admin-user-detail-title"
+        backdropClassName="bg-slate-900/55 dark:bg-slate-950/75 backdrop-blur-sm p-3 sm:p-5"
+        panelClassName="bg-white dark:bg-slate-900/95 dark:backdrop-blur-xl rounded-2xl w-full max-h-[92vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-white/15"
+      >
+        {selectedUserDetail && (() => {
+          const u = selectedUserDetail;
+          const roleVal = normalizeUserRole(u.role);
+          const roleMeta = getUserRoleMeta(u.role);
+          const statusVal = normalizeUserStatus(u.status);
+          const statusMeta = getUserStatusMeta(u.status);
+          const isLocked = statusVal === 'locked';
+          const isProtectedAdmin = isAdminEmail(u.email);
+          const isSelf = u.uid === currentUser.uid;
+          const roleDisabled = isProtectedAdmin || isSelf || savingUserRole;
+          const lockDisabled = isProtectedAdmin || isSelf || savingUserStatus;
+
+          return (
+            <div>
+              {/* Sticky Header */}
+              <div className="sticky top-0 z-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-5 sm:px-6 py-4 border-b border-slate-200 dark:border-white/10 flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div
+                    className={`w-11 h-11 rounded-xl text-base font-bold flex items-center justify-center shrink-0 ${
+                      isLocked
+                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                        : roleVal === 'admin'
+                        ? 'bg-indigo-600 text-white'
+                        : roleVal === 'organizer'
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-slate-900 text-white dark:bg-slate-700'
+                    }`}
+                  >
+                    {u.fullName.trim().charAt(0).toUpperCase() || 'U'}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2
+                        id="admin-user-detail-title"
+                        className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate"
+                      >
+                        {u.fullName}
+                      </h2>
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-full border ${roleMeta.badgeClass}`}
+                      >
+                        {roleMeta.label}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-full border ${statusMeta.badgeClass}`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} />
+                        <span>{statusMeta.label}</span>
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {u.email}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  aria-label="Đóng chi tiết người dùng"
+                  onClick={() => setSelectedUserId(null)}
+                  className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 rounded-lg cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 sm:p-6 space-y-6">
+                {isLocked && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-400/30 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-200">
+                    <Lock className="w-4 h-4 text-rose-600 dark:text-rose-300 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-bold">Tài khoản này đang bị khóa truy cập</div>
+                      <p>
+                        {u.lockedReason
+                          ? `Lý do: ${u.lockedReason}`
+                          : 'Chưa ghi nhận lý do khóa cụ thể.'}
+                      </p>
+                      {u.lockedAt && (
+                        <p className="text-[11px] opacity-80">
+                          Thời điểm khóa: {formatDateTimeVN(u.lockedAt)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Profile Metadata Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10">
+                    <div className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Email tài khoản</span>
+                    </div>
+                    <div className="font-semibold text-slate-900 dark:text-white mt-1 break-all">
+                      {u.email}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10">
+                    <div className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>Số điện thoại</span>
+                    </div>
+                    <div className="font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">
+                      {u.phone || 'Chưa cập nhật'}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10">
+                    <div className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                      <Building2 className="w-3.5 h-3.5" />
+                      <span>Đơn vị / Tổ chức</span>
+                    </div>
+                    <div className="font-semibold text-slate-900 dark:text-white mt-1">
+                      {u.organization || 'Chưa cập nhật'}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10">
+                    <div className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Ngày tham gia</span>
+                    </div>
+                    <div className="font-semibold text-slate-900 dark:text-white mt-1 tabular-nums">
+                      {formatDateTimeVN(u.createdAt)}
+                    </div>
+                    {u.updatedAt && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                        Cập nhật: {formatDateTimeVN(u.updatedAt)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Role & Lock Controls */}
+                <div className="p-4 rounded-xl bg-slate-50/80 dark:bg-slate-950/70 border border-slate-200 dark:border-white/15 grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                  <div>
+                    <label
+                      htmlFor="modal-user-role-select"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      Phân quyền vai trò tài khoản
+                    </label>
+                    <select
+                      id="modal-user-role-select"
+                      value={roleVal}
+                      disabled={roleDisabled}
+                      onChange={(e) =>
+                        requestUserRoleChange(u, e.target.value as AssignableUserRole)
+                      }
+                      className="w-full h-10 px-3 text-xs sm:text-sm font-semibold rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {USER_ROLE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    {(isProtectedAdmin || isSelf) && (
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        {isProtectedAdmin
+                          ? 'Tài khoản Quản trị viên gốc không thể hạ quyền.'
+                          : 'Không thể tự hạ quyền tài khoản đang đăng nhập.'}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col sm:items-end gap-1.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 sm:self-end">
+                      Kiểm soát truy cập
+                    </span>
+                    <button
+                      type="button"
+                      disabled={lockDisabled}
+                      onClick={() => requestUserLockToggle(u)}
+                      className={`w-full sm:w-auto h-10 inline-flex items-center justify-center gap-2 px-4 text-xs sm:text-sm font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                        isLocked
+                          ? 'text-emerald-700 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 border-emerald-200 dark:border-emerald-400/35'
+                          : 'text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 border-rose-200 dark:border-rose-400/35'
+                      }`}
+                    >
+                      {isLocked ? (
+                        <>
+                          <Unlock className="w-4 h-4" />
+                          <span>Mở khóa tài khoản</span>
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-4 h-4" />
+                          <span>Khóa tài khoản</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Activity Summary */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-900/60">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        Sự kiện đã tạo / yêu cầu
+                      </span>
+                      <Calendar className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                    </div>
+                    <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white tabular-nums">
+                      {selectedUserActivity.createdEvents.length}
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-900/60">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        Vé đã đăng ký tham dự
+                      </span>
+                      <Ticket className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    </div>
+                    <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white tabular-nums">
+                      {selectedUserActivity.bookedTickets.length}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Concise Activity Lists */}
+                <div className="space-y-4">
+                  {/* Created Events (Organizer / Client) */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Sự kiện đã tạo ({selectedUserActivity.createdEvents.length})
+                      </h3>
+                    </div>
+                    {selectedUserActivity.createdEvents.length === 0 ? (
+                      <div className="p-3 rounded-xl border border-dashed border-slate-200 dark:border-white/15 text-xs text-slate-500 dark:text-slate-400">
+                        Tài khoản này chưa tạo hoặc gửi yêu cầu tổ chức sự kiện nào.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100 dark:divide-white/10 rounded-xl border border-slate-200 dark:border-white/15 overflow-hidden">
+                        {selectedUserActivity.createdEvents.slice(0, 6).map((ev) => {
+                          const planMeta =
+                            PLANNING_STATUS_META[ev.planningStatus || 'confirmed'];
+                          return (
+                            <div
+                              key={ev.id}
+                              className="p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-white dark:bg-slate-900/50 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                  {ev.title}
+                                </div>
+                                <div className="text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                                  {formatShortDateVN(ev.startTime)} · {ev.registeredCount}/
+                                  {ev.maxSlots} chỗ
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span
+                                  className={`px-2 py-0.5 text-[11px] font-semibold rounded-md border ${planMeta.bgClass} ${planMeta.textClass}`}
+                                >
+                                  {planMeta.label}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => openUserEventWorkspace(ev)}
+                                  className="px-2.5 py-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border border-indigo-200 dark:border-indigo-400/35 rounded-md cursor-pointer"
+                                >
+                                  Mở sự kiện
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Booked Tickets (Attendee) */}
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Vé đã đặt gần đây ({selectedUserActivity.bookedTickets.length})
+                    </h3>
+                    {selectedUserActivity.bookedTickets.length === 0 ? (
+                      <div className="p-3 rounded-xl border border-dashed border-slate-200 dark:border-white/15 text-xs text-slate-500 dark:text-slate-400">
+                        Tài khoản này chưa có lượt đăng ký tham dự sự kiện nào.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100 dark:divide-white/10 rounded-xl border border-slate-200 dark:border-white/15 overflow-hidden">
+                        {selectedUserActivity.bookedTickets.slice(0, 6).map((reg) => {
+                          const regMeta = REGISTRATION_STATUS_META[reg.status];
+                          return (
+                            <div
+                              key={reg.id}
+                              className="p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-white dark:bg-slate-900/50 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                  {reg.eventTitle || 'Sự kiện'}
+                                </div>
+                                <div className="text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                                  Mã vé: <span className="font-mono font-semibold">{reg.ticketCode}</span> · Đăng ký:{' '}
+                                  {formatShortDateVN(reg.registeredAt)}
+                                </div>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 text-[11px] font-semibold rounded-md border shrink-0 self-start sm:self-auto ${regMeta.bgClass} ${regMeta.textClass}`}
+                              >
+                                {regMeta.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-200 dark:border-white/10 flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500">
+                  <span className="font-mono truncate">UID: {u.uid}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedUserId(null)}
+                    className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-lg cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </AnimatedModal>
+
+      {/* Unified Confirm Modal: Change User Role */}
+      <ConfirmModal
+        isOpen={Boolean(pendingRoleChange)}
+        title="Xác nhận phân quyền tài khoản?"
+        description={
+          pendingRoleChange
+            ? `Bạn chắc chắn muốn chuyển vai trò của "${pendingRoleChange.user.fullName}" (${pendingRoleChange.user.email}) từ "${getUserRoleMeta(pendingRoleChange.user.role).label}" sang "${getUserRoleMeta(pendingRoleChange.nextRole).label}"? Thay đổi sẽ được đồng bộ ngay lên Cloud Firestore.`
+            : ''
+        }
+        confirmLabel="Xác nhận phân quyền"
+        cancelLabel="Hủy bỏ"
+        tone="primary"
+        icon="shield"
+        loading={savingUserRole}
+        onConfirm={() => {
+          void handleConfirmUserRoleChange();
+        }}
+        onCancel={() => {
+          if (!savingUserRole) setPendingRoleChange(null);
+        }}
+      />
+
+      {/* Unified Confirm Modal: Lock / Unlock User Account */}
+      <ConfirmModal
+        isOpen={Boolean(pendingLockToggle)}
+        title={
+          pendingLockToggle?.nextStatus === 'locked'
+            ? 'Khóa tài khoản người dùng?'
+            : 'Mở khóa tài khoản người dùng?'
+        }
+        description={
+          pendingLockToggle
+            ? pendingLockToggle.nextStatus === 'locked'
+              ? `Tài khoản "${pendingLockToggle.user.fullName}" (${pendingLockToggle.user.email}) sẽ bị ngắt phiên làm việc ngay lập tức và không thể đăng nhập cho đến khi được mở khóa.`
+              : `Khôi phục quyền truy cập bình thường cho tài khoản "${pendingLockToggle.user.fullName}" (${pendingLockToggle.user.email}).`
+            : ''
+        }
+        confirmLabel={
+          pendingLockToggle?.nextStatus === 'locked' ? 'Khóa tài khoản' : 'Mở khóa tài khoản'
+        }
+        cancelLabel="Hủy bỏ"
+        tone={pendingLockToggle?.nextStatus === 'locked' ? 'danger' : 'primary'}
+        icon={pendingLockToggle?.nextStatus === 'locked' ? 'lock' : 'unlock'}
+        loading={savingUserStatus}
+        noteLabel={
+          pendingLockToggle?.nextStatus === 'locked'
+            ? 'Lý do khóa tài khoản (tùy chọn)'
+            : undefined
+        }
+        notePlaceholder="Ví dụ: Vi phạm điều khoản sử dụng hoặc tạm khóa theo yêu cầu..."
+        onConfirm={(note) => {
+          void handleConfirmUserLockToggle(note);
+        }}
+        onCancel={() => {
+          if (!savingUserStatus) setPendingLockToggle(null);
+        }}
       />
     </div>
   );

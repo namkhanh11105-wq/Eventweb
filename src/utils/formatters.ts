@@ -1,4 +1,5 @@
 import type {
+  AssignableUserRole,
   EventCategory,
   EventStatus,
   GuestCategory,
@@ -8,6 +9,8 @@ import type {
   RegistrationItem,
   RegistrationStatus,
   ServiceRequestStatus,
+  UserAccountStatus,
+  UserRole,
 } from '../types';
 
 export interface BannerPreset {
@@ -104,43 +107,50 @@ export function getEventCategoryMeta(category: string): EventCategoryStyleMeta {
   switch (normalized) {
     case 'Hoạt động ngoại khóa / Teambuilding':
       return {
-        badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+        badgeClass:
+          'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-400/30',
         dotClass: 'bg-emerald-500',
         fallbackGradient: 'from-emerald-600 via-teal-600 to-cyan-700',
       };
     case 'Hội thảo / Workshop':
       return {
-        badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
+        badgeClass:
+          'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30',
         dotClass: 'bg-indigo-500',
         fallbackGradient: 'from-indigo-600 via-blue-600 to-slate-800',
       };
     case 'Tiệc Gala / Ra mắt sản phẩm':
       return {
-        badgeClass: 'bg-rose-50 text-rose-700 border-rose-200/80',
+        badgeClass:
+          'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-400/30',
         dotClass: 'bg-rose-500',
         fallbackGradient: 'from-rose-600 via-orange-500 to-amber-600',
       };
     case 'Đào tạo nội bộ':
       return {
-        badgeClass: 'bg-sky-50 text-sky-700 border-sky-200/80',
+        badgeClass:
+          'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-400/30',
         dotClass: 'bg-sky-500',
         fallbackGradient: 'from-sky-600 via-indigo-600 to-slate-800',
       };
     case 'Sự kiện văn hóa / Nghệ thuật / Ca nhạc':
       return {
-        badgeClass: 'bg-amber-50 text-amber-800 border-amber-200/80',
+        badgeClass:
+          'bg-amber-50 text-amber-800 border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-400/30',
         dotClass: 'bg-amber-500',
         fallbackGradient: 'from-amber-500 via-rose-500 to-indigo-700',
       };
     case 'Hoạt động tình nguyện / Cộng đồng':
       return {
-        badgeClass: 'bg-teal-50 text-teal-700 border-teal-200/80',
+        badgeClass:
+          'bg-teal-50 text-teal-700 border-teal-200/80 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-400/30',
         dotClass: 'bg-teal-500',
         fallbackGradient: 'from-teal-600 via-emerald-600 to-sky-700',
       };
     default:
       return {
-        badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+        badgeClass:
+          'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-700/40 dark:text-slate-200 dark:border-slate-600/60',
         dotClass: 'bg-slate-500',
         fallbackGradient: 'from-slate-800 via-indigo-900 to-rose-900',
       };
@@ -657,28 +667,28 @@ export const EVENT_STATUS_META: Record<
 > = {
   ongoing: {
     label: 'Đang mở đăng ký',
-    textClass: 'text-emerald-700',
-    bgClass: 'bg-emerald-50 border-emerald-200',
+    textClass: 'text-emerald-700 dark:text-emerald-300',
+    bgClass: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-500/15 dark:border-emerald-400/30',
   },
   upcoming: {
     label: 'Sắp diễn ra',
-    textClass: 'text-indigo-700',
-    bgClass: 'bg-indigo-50 border-indigo-200',
+    textClass: 'text-indigo-700 dark:text-indigo-300',
+    bgClass: 'bg-indigo-50 border-indigo-200 dark:bg-indigo-500/15 dark:border-indigo-400/30',
   },
   paused: {
     label: 'Tạm đóng',
-    textClass: 'text-amber-700',
-    bgClass: 'bg-amber-50 border-amber-200',
+    textClass: 'text-amber-700 dark:text-amber-300',
+    bgClass: 'bg-amber-50 border-amber-200 dark:bg-amber-500/15 dark:border-amber-400/30',
   },
   completed: {
     label: 'Đã kết thúc',
-    textClass: 'text-slate-600',
-    bgClass: 'bg-slate-100 border-slate-200',
+    textClass: 'text-slate-600 dark:text-slate-300',
+    bgClass: 'bg-slate-100 border-slate-200 dark:bg-slate-700/40 dark:border-slate-600/60',
   },
   cancelled: {
     label: 'Đã hủy',
-    textClass: 'text-rose-700',
-    bgClass: 'bg-rose-50 border-rose-200',
+    textClass: 'text-rose-700 dark:text-rose-300',
+    bgClass: 'bg-rose-50 border-rose-200 dark:bg-rose-500/15 dark:border-rose-400/30',
   },
 };
 
@@ -688,23 +698,23 @@ export const PLANNING_STATUS_META: Record<
 > = {
   pending_review: {
     label: 'Chờ duyệt',
-    textClass: 'text-amber-700',
-    bgClass: 'bg-amber-50 border-amber-200',
+    textClass: 'text-amber-700 dark:text-amber-300',
+    bgClass: 'bg-amber-50 border-amber-200 dark:bg-amber-500/15 dark:border-amber-400/30',
   },
   planning: {
     label: 'Đang lên kế hoạch',
-    textClass: 'text-indigo-700',
-    bgClass: 'bg-indigo-50 border-indigo-200',
+    textClass: 'text-indigo-700 dark:text-indigo-300',
+    bgClass: 'bg-indigo-50 border-indigo-200 dark:bg-indigo-500/15 dark:border-indigo-400/30',
   },
   confirmed: {
     label: 'Đã xác nhận',
-    textClass: 'text-emerald-700',
-    bgClass: 'bg-emerald-50 border-emerald-200',
+    textClass: 'text-emerald-700 dark:text-emerald-300',
+    bgClass: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-500/15 dark:border-emerald-400/30',
   },
   rejected: {
     label: 'Từ chối',
-    textClass: 'text-rose-700',
-    bgClass: 'bg-rose-50 border-rose-200',
+    textClass: 'text-rose-700 dark:text-rose-300',
+    bgClass: 'bg-rose-50 border-rose-200 dark:bg-rose-500/15 dark:border-rose-400/30',
   },
 };
 
@@ -714,28 +724,28 @@ export const SERVICE_STATUS_META: Record<
 > = {
   pending: {
     label: 'Chờ duyệt',
-    textClass: 'text-amber-700',
-    bgClass: 'bg-amber-50 border-amber-200',
+    textClass: 'text-amber-700 dark:text-amber-300',
+    bgClass: 'bg-amber-50 border-amber-200 dark:bg-amber-500/15 dark:border-amber-400/30',
   },
   approved: {
     label: 'Đã duyệt',
-    textClass: 'text-indigo-700',
-    bgClass: 'bg-indigo-50 border-indigo-200',
+    textClass: 'text-indigo-700 dark:text-indigo-300',
+    bgClass: 'bg-indigo-50 border-indigo-200 dark:bg-indigo-500/15 dark:border-indigo-400/30',
   },
   in_progress: {
     label: 'Đang chuẩn bị',
-    textClass: 'text-sky-700',
-    bgClass: 'bg-sky-50 border-sky-200',
+    textClass: 'text-sky-700 dark:text-sky-300',
+    bgClass: 'bg-sky-50 border-sky-200 dark:bg-sky-500/15 dark:border-sky-400/30',
   },
   completed: {
     label: 'Sẵn sàng / Hoàn tất',
-    textClass: 'text-emerald-700',
-    bgClass: 'bg-emerald-50 border-emerald-200',
+    textClass: 'text-emerald-700 dark:text-emerald-300',
+    bgClass: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-500/15 dark:border-emerald-400/30',
   },
   rejected: {
     label: 'Không áp dụng',
-    textClass: 'text-rose-700',
-    bgClass: 'bg-rose-50 border-rose-200',
+    textClass: 'text-rose-700 dark:text-rose-300',
+    bgClass: 'bg-rose-50 border-rose-200 dark:bg-rose-500/15 dark:border-rose-400/30',
   },
 };
 
@@ -750,10 +760,10 @@ export const GUEST_RSVP_META: Record<
   GuestRsvpStatus,
   { label: string; textClass: string }
 > = {
-  invited: { label: 'Đã gửi mời', textClass: 'text-slate-600' },
-  confirmed: { label: 'Xác nhận tham dự', textClass: 'text-indigo-700' },
-  checked_in: { label: 'Đã có mặt', textClass: 'text-emerald-700' },
-  declined: { label: 'Từ chối', textClass: 'text-rose-700' },
+  invited: { label: 'Đã gửi mời', textClass: 'text-slate-600 dark:text-slate-300' },
+  confirmed: { label: 'Xác nhận tham dự', textClass: 'text-indigo-700 dark:text-indigo-300' },
+  checked_in: { label: 'Đã có mặt', textClass: 'text-emerald-700 dark:text-emerald-300' },
+  declined: { label: 'Từ chối', textClass: 'text-rose-700 dark:text-rose-300' },
 };
 
 export const REGISTRATION_STATUS_META: Record<
@@ -762,25 +772,96 @@ export const REGISTRATION_STATUS_META: Record<
 > = {
   pending: {
     label: 'Chờ duyệt',
-    textClass: 'text-amber-700',
-    bgClass: 'bg-amber-50 border-amber-200',
+    textClass: 'text-amber-700 dark:text-amber-300',
+    bgClass: 'bg-amber-50 border-amber-200 dark:bg-amber-500/15 dark:border-amber-400/30',
   },
   confirmed: {
     label: 'Đã xác nhận',
-    textClass: 'text-indigo-700',
-    bgClass: 'bg-indigo-50 border-indigo-200',
+    textClass: 'text-indigo-700 dark:text-indigo-300',
+    bgClass: 'bg-indigo-50 border-indigo-200 dark:bg-indigo-500/15 dark:border-indigo-400/30',
   },
   attended: {
     label: 'Đã tham dự',
-    textClass: 'text-emerald-700',
-    bgClass: 'bg-emerald-50 border-emerald-200',
+    textClass: 'text-emerald-700 dark:text-emerald-300',
+    bgClass: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-500/15 dark:border-emerald-400/30',
   },
   cancelled: {
     label: 'Đã hủy',
-    textClass: 'text-rose-700',
-    bgClass: 'bg-rose-50 border-rose-200',
+    textClass: 'text-rose-700 dark:text-rose-300',
+    bgClass: 'bg-rose-50 border-rose-200 dark:bg-rose-500/15 dark:border-rose-400/30',
   },
 };
+
+export const USER_ROLE_OPTIONS: { value: AssignableUserRole; label: string; shortLabel: string }[] = [
+  { value: 'attendee', label: 'Người tham dự (Attendee)', shortLabel: 'Attendee' },
+  { value: 'organizer', label: 'Người tổ chức (Organizer)', shortLabel: 'Organizer' },
+  { value: 'admin', label: 'Quản trị viên (Admin)', shortLabel: 'Admin' },
+];
+
+export const USER_ROLE_META: Record<
+  AssignableUserRole,
+  { label: string; shortLabel: string; textClass: string; badgeClass: string }
+> = {
+  admin: {
+    label: 'Quản trị viên',
+    shortLabel: 'Admin',
+    textClass: 'text-indigo-700 dark:text-indigo-300',
+    badgeClass:
+      'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30',
+  },
+  organizer: {
+    label: 'Người tổ chức',
+    shortLabel: 'Organizer',
+    textClass: 'text-sky-700 dark:text-sky-300',
+    badgeClass:
+      'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-400/30',
+  },
+  attendee: {
+    label: 'Người tham dự',
+    shortLabel: 'Attendee',
+    textClass: 'text-slate-700 dark:text-slate-300',
+    badgeClass:
+      'bg-slate-100 text-slate-700 border-slate-200 dark:bg-white/10 dark:text-slate-200 dark:border-white/15',
+  },
+};
+
+export function normalizeUserRole(role?: UserRole | string | null): AssignableUserRole {
+  if (role === 'admin') return 'admin';
+  if (role === 'organizer') return 'organizer';
+  return 'attendee';
+}
+
+export function getUserRoleMeta(role?: UserRole | string | null) {
+  return USER_ROLE_META[normalizeUserRole(role)];
+}
+
+export const USER_STATUS_META: Record<
+  UserAccountStatus,
+  { label: string; textClass: string; badgeClass: string; dotClass: string }
+> = {
+  active: {
+    label: 'Hoạt động',
+    textClass: 'text-emerald-700 dark:text-emerald-300',
+    badgeClass:
+      'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-400/30',
+    dotClass: 'bg-emerald-500',
+  },
+  locked: {
+    label: 'Đã khóa',
+    textClass: 'text-rose-700 dark:text-rose-300',
+    badgeClass:
+      'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-400/30',
+    dotClass: 'bg-rose-500',
+  },
+};
+
+export function normalizeUserStatus(status?: UserAccountStatus | string | null): UserAccountStatus {
+  return status === 'locked' ? 'locked' : 'active';
+}
+
+export function getUserStatusMeta(status?: UserAccountStatus | string | null) {
+  return USER_STATUS_META[normalizeUserStatus(status)];
+}
 
 export function exportRegistrationsToCSV(
   registrations: RegistrationItem[],

@@ -66,6 +66,8 @@ import {
 } from './MotionPrimitives';
 import { PublicFooter } from './PublicFooter';
 import { ServicesPage } from './ServicesPage';
+import { ThemeControls } from './ThemeControls';
+import type { AppTheme } from './AmbientBackground';
 import {
   ENTERPRISE_PARTNERS,
   EVENT_CATEGORIES,
@@ -73,6 +75,7 @@ import {
   formatDateTimeVN,
   formatShortDateVN,
   getEventCategoryMeta,
+  getUserRoleMeta,
   matchesEventCategoryFilter,
   normalizeEventCategory,
   PLANNING_STATUS_META,
@@ -121,6 +124,10 @@ interface UserLayoutProps {
   publicContact: PublicContactInfo;
   permissionWarning?: string | null;
   adminBadgeCount?: number;
+  theme: AppTheme;
+  ambientEnabled: boolean;
+  onToggleTheme: () => void;
+  onToggleAmbient: () => void;
   onNavigatePage: (
     page: 'discover' | 'services' | 'contact' | 'tickets',
     tab?: 'registered' | 'requests'
@@ -165,6 +172,10 @@ export function UserLayout({
   publicContact,
   permissionWarning,
   adminBadgeCount = 0,
+  theme,
+  ambientEnabled,
+  onToggleTheme,
+  onToggleAmbient,
   onNavigatePage,
   onOpenEventDetail,
   onRequestServiceBooking,
@@ -997,22 +1008,24 @@ export function UserLayout({
 
   const navButtonClass = (isActive: boolean) =>
     `relative z-10 px-3.5 py-1.5 rounded-full transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
-      isActive ? 'text-white font-semibold' : 'text-slate-600 hover:text-slate-900'
+      isActive
+        ? 'text-white dark:text-slate-950 font-semibold'
+        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
     }`;
 
   const pageTransitionKey =
     activePage === 'event_detail' ? `event-${selectedEventId || ''}` : activePage;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-transparent flex flex-col">
       {/* Multi-Page Frosted Top Navigation Bar */}
-      <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-md border-b border-slate-200/70">
+      <header className="sticky top-0 z-40 bg-white/85 dark:bg-slate-950/75 backdrop-blur-md dark:backdrop-blur-xl border-b border-slate-200/70 dark:border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-6">
           {/* Zone 1: Brand */}
           <button
             type="button"
             onClick={() => smoothNavigatePage('discover')}
-            className="inline-flex items-center gap-2.5 text-[15px] font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer transition-opacity hover:opacity-85"
+            className="inline-flex items-center gap-2.5 text-[15px] font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer transition-opacity hover:opacity-85"
           >
             <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-rose-500 to-orange-500 text-white flex items-center justify-center shadow-xs">
               <CalendarDays className="w-4 h-4" />
@@ -1030,7 +1043,7 @@ export function UserLayout({
             >
               <span
                 aria-hidden="true"
-                className="ef-sliding-pill pointer-events-none absolute top-0 left-0 rounded-full bg-slate-900 shadow-xs transition-[transform,width,opacity] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                className="ef-sliding-pill pointer-events-none absolute top-0 left-0 rounded-full bg-slate-900 dark:bg-white shadow-xs transition-[transform,width,opacity] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                 style={{
                   width: `${navPillRect.width}px`,
                   height: `${navPillRect.height}px`,
@@ -1096,7 +1109,7 @@ export function UserLayout({
               <button
                 type="button"
                 onClick={onSwitchToAdmin}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-indigo-700 hover:bg-indigo-50 font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>Không gian Quản trị</span>
                 {adminBadgeCount > 0 && (
@@ -1111,10 +1124,17 @@ export function UserLayout({
             )}
           </nav>
 
-          {/* Zone 3: Account / Role & Auth */}
+          {/* Zone 3: Theme Controls + Account / Role & Auth */}
           <div className="hidden md:flex items-center gap-3 shrink-0">
+            <ThemeControls
+              theme={theme}
+              ambientEnabled={ambientEnabled}
+              onToggleTheme={onToggleTheme}
+              onToggleAmbient={onToggleAmbient}
+              variant="navbar"
+            />
             {currentUser ? (
-              <div className="pl-4 border-l border-slate-200/80">
+              <div className="pl-3 border-l border-slate-200/80 dark:border-white/10">
                 <AccountMenuDropdown
                   currentUser={currentUser}
                   variant="public"
@@ -1127,18 +1147,18 @@ export function UserLayout({
                 />
               </div>
             ) : (
-              <div className="flex items-center gap-2 pl-4 border-l border-slate-200/80">
+              <div className="flex items-center gap-2 pl-3 border-l border-slate-200/80 dark:border-white/10">
                 <button
                   type="button"
                   onClick={() => onOpenAuth('login')}
-                  className="h-8 px-3.5 text-xs font-semibold text-slate-700 hover:text-slate-900 rounded-full hover:bg-slate-100/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-8 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white rounded-full hover:bg-slate-100/80 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Đăng nhập
                 </button>
                 <button
                   type="button"
                   onClick={() => onOpenAuth('register')}
-                  className="ef-btn-tactile inline-flex items-center gap-1.5 h-8 px-4 text-xs font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full whitespace-nowrap shrink-0 cursor-pointer"
+                  className="ef-btn-tactile inline-flex items-center gap-1.5 h-8 px-4 text-xs font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <LogIn className="w-3.5 h-3.5" />
                   <span>Đăng ký</span>
@@ -1152,13 +1172,13 @@ export function UserLayout({
             aria-label={mobileMenuOpen ? 'Đóng menu điều hướng' : 'Mở menu điều hướng'}
             aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen((prev) => !prev)}
-            className="relative md:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 active:scale-[0.97] transition-all cursor-pointer"
+            className="relative md:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 active:scale-[0.97] transition-all cursor-pointer"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             {!mobileMenuOpen && (hasUnreadRequestUpdates || adminBadgeCount > 0) && (
               <span
                 aria-hidden="true"
-                className="absolute top-2 right-2 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white"
+                className="absolute top-2 right-2 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-950"
               />
             )}
           </button>
@@ -1173,23 +1193,23 @@ export function UserLayout({
         aria-hidden={!mobileMenuOpen}
       >
         <div
-          className="absolute inset-0 bg-slate-900/45 backdrop-blur-sm"
+          className="absolute inset-0 bg-slate-900/45 dark:bg-black/70 backdrop-blur-sm"
           onClick={() => setMobileMenuOpen(false)}
         />
         <aside
           role="dialog"
           aria-modal="true"
           aria-label="Menu điều hướng di động"
-          className={`absolute inset-y-0 right-0 w-[84vw] max-w-xs bg-white border-l border-slate-200 shadow-2xl flex flex-col justify-between transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          className={`absolute inset-y-0 right-0 w-[84vw] max-w-xs bg-white dark:bg-slate-900/95 dark:backdrop-blur-xl border-l border-slate-200 dark:border-white/15 shadow-2xl flex flex-col justify-between transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
             mobileMenuOpen ? 'translate-x-0' : 'translate-x-full'
           }`}
         >
           <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
-            <div className="h-14 px-4 border-b border-slate-200/80 flex items-center justify-between shrink-0">
+            <div className="h-14 px-4 border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between shrink-0">
               <button
                 type="button"
                 onClick={() => smoothNavigatePage('discover')}
-                className="inline-flex items-center gap-2 text-[15px] font-bold tracking-tight text-slate-900 cursor-pointer"
+                className="inline-flex items-center gap-2 text-[15px] font-bold tracking-tight text-slate-900 dark:text-white cursor-pointer"
               >
                 <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-rose-500 to-orange-500 text-white flex items-center justify-center shadow-xs">
                   <CalendarDays className="w-4 h-4" />
@@ -1200,7 +1220,7 @@ export function UserLayout({
                 type="button"
                 aria-label="Đóng menu điều hướng"
                 onClick={() => setMobileMenuOpen(false)}
-                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1213,32 +1233,34 @@ export function UserLayout({
                   setMobileMenuOpen(false);
                   onOpenProfileSettings();
                 }}
-                className="mx-4 mt-4 p-3.5 rounded-2xl bg-slate-50 hover:bg-slate-100/90 border border-slate-200/80 flex items-center gap-3 text-left transition-colors cursor-pointer"
+                className="mx-4 mt-4 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 hover:bg-slate-100/90 dark:hover:bg-slate-800/70 border border-slate-200/80 dark:border-white/10 flex items-center gap-3 text-left transition-colors cursor-pointer"
               >
                 <div
                   className={`w-10 h-10 rounded-xl border text-sm font-bold flex items-center justify-center shrink-0 ${
                     currentUser.role === 'admin'
-                      ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
-                      : 'bg-white border-slate-200 text-slate-800'
+                      ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-white/15 text-slate-800 dark:text-slate-100'
                   }`}
                 >
                   {currentUser.fullName.trim().charAt(0).toUpperCase() || 'U'}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-bold text-slate-900 truncate">
+                  <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
                     {currentUser.fullName}
                   </div>
-                  <div className="text-xs text-slate-500 truncate">{currentUser.email}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{currentUser.email}</div>
                   <span
                     className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full ${
                       currentUser.role === 'admin'
                         ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-200/80 text-slate-700'
+                        : 'bg-slate-200/80 dark:bg-white/15 text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     {currentUser.role === 'admin' && <ShieldCheck className="w-3 h-3" />}
                     <span>
-                      {currentUser.role === 'admin' ? 'Quản trị viên' : 'Thành viên'}
+                      {currentUser.role === 'admin'
+                        ? 'Quản trị viên'
+                        : getUserRoleMeta(currentUser.role).label}
                     </span>
                   </span>
                 </div>
@@ -1246,7 +1268,7 @@ export function UserLayout({
             )}
 
             <nav className="p-4 space-y-1.5">
-              <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                 Điều hướng
               </div>
               <button
@@ -1254,8 +1276,8 @@ export function UserLayout({
                 onClick={() => smoothNavigatePage('discover')}
                 className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
                   activePage === 'discover' || activePage === 'event_detail'
-                    ? 'bg-slate-900 text-white font-semibold'
-                    : 'text-slate-700 hover:bg-slate-100 font-medium'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-semibold'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 font-medium'
                 }`}
               >
                 <span>Khám phá sự kiện</span>
@@ -1266,8 +1288,8 @@ export function UserLayout({
                 onClick={() => smoothNavigatePage('services')}
                 className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
                   activePage === 'services'
-                    ? 'bg-slate-900 text-white font-semibold'
-                    : 'text-slate-700 hover:bg-slate-100 font-medium'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-semibold'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 font-medium'
                 }`}
               >
                 <span>Dịch vụ tổ chức sự kiện</span>
@@ -1278,8 +1300,8 @@ export function UserLayout({
                 onClick={() => smoothNavigatePage('contact')}
                 className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
                   activePage === 'contact'
-                    ? 'bg-slate-900 text-white font-semibold'
-                    : 'text-slate-700 hover:bg-slate-100 font-medium'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-semibold'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 font-medium'
                 }`}
               >
                 <span>Liên hệ Ban quản trị</span>
@@ -1291,8 +1313,8 @@ export function UserLayout({
                   onClick={() => smoothNavigatePage('tickets')}
                   className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
                     activePage === 'tickets'
-                      ? 'bg-slate-900 text-white font-semibold'
-                      : 'text-slate-700 hover:bg-slate-100 font-medium'
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-semibold'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 font-medium'
                   }`}
                 >
                   <span className="inline-flex items-center gap-2">
@@ -1307,8 +1329,8 @@ export function UserLayout({
                   <span
                     className={`text-xs font-bold px-2 py-0.5 rounded-full tabular-nums ${
                       activePage === 'tickets'
-                        ? 'bg-white/20 text-white'
-                        : 'bg-slate-100 text-slate-700'
+                        ? 'bg-white/20 dark:bg-slate-900/15 text-white dark:text-slate-950'
+                        : 'bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     {myRegistrations.length + myRequests.length}
@@ -1323,7 +1345,7 @@ export function UserLayout({
                     setMobileMenuOpen(false);
                     onSwitchToAdmin();
                   }}
-                  className="w-full min-h-[44px] mt-2 flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 hover:bg-indigo-100 transition-colors cursor-pointer"
+                  className="w-full min-h-[44px] mt-2 flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-400/30 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition-colors cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4" />
@@ -1342,7 +1364,14 @@ export function UserLayout({
             </nav>
           </div>
 
-          <div className="p-4 border-t border-slate-200/80 bg-slate-50/70 space-y-2.5 shrink-0">
+          <div className="p-4 border-t border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-slate-900/60 space-y-2.5 shrink-0">
+            <ThemeControls
+              theme={theme}
+              ambientEnabled={ambientEnabled}
+              onToggleTheme={onToggleTheme}
+              onToggleAmbient={onToggleAmbient}
+              variant="drawer"
+            />
             {currentUser ? (
               <>
                 <button
@@ -1351,9 +1380,9 @@ export function UserLayout({
                     setMobileMenuOpen(false);
                     onOpenProfileSettings();
                   }}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer"
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900/80 hover:bg-slate-100 dark:hover:bg-white/10 border border-slate-200 dark:border-white/15 transition-colors cursor-pointer"
                 >
-                  <Settings className="w-4 h-4 text-slate-600" />
+                  <Settings className="w-4 h-4 text-slate-600 dark:text-slate-300" />
                   <span>Cài đặt tài khoản</span>
                 </button>
                 <button
@@ -1362,7 +1391,7 @@ export function UserLayout({
                     setMobileMenuOpen(false);
                     onLogout();
                   }}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200/80 transition-colors cursor-pointer"
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-rose-700 dark:text-rose-300 bg-white dark:bg-rose-500/10 hover:bg-rose-50 dark:hover:bg-rose-500/20 border border-rose-200/80 dark:border-rose-400/25 transition-colors cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>Đăng xuất tài khoản</span>
@@ -1376,7 +1405,7 @@ export function UserLayout({
                     setMobileMenuOpen(false);
                     onOpenAuth('login');
                   }}
-                  className="min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-100 transition-colors cursor-pointer"
+                  className="min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
                 >
                   Đăng nhập
                 </button>
@@ -1386,7 +1415,7 @@ export function UserLayout({
                     setMobileMenuOpen(false);
                     onOpenAuth('register');
                   }}
-                  className="min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 transition-colors cursor-pointer"
+                  className="min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 transition-colors cursor-pointer"
                 >
                   Đăng ký
                 </button>
@@ -1400,7 +1429,7 @@ export function UserLayout({
         {permissionWarning && currentUser && (
           <div
             role="alert"
-            className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+            className="mb-6 rounded-xl border border-amber-200 dark:border-amber-400/30 bg-amber-50 dark:bg-amber-500/15 px-4 py-3 text-sm text-amber-900 dark:text-amber-200"
           >
             <span className="font-semibold">Lưu ý phân quyền Cloud Firestore: </span>
             <span>
@@ -1442,7 +1471,7 @@ export function UserLayout({
 
             {activePage === 'event_detail' && (
               eventsLoading && !activeDetailEvent ? (
-                <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
+                <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl overflow-hidden">
                   <div className="aspect-[16/6] ef-skeleton-shimmer" />
                   <div className="p-8 space-y-4">
                     <div className="h-7 w-2/3 ef-skeleton-shimmer rounded-lg" />
@@ -1465,18 +1494,18 @@ export function UserLayout({
                   onNotify={onNotify}
                 />
               ) : (
-                <div className="bg-white border border-slate-200/80 rounded-2xl p-12 text-center">
-                  <Calendar className="w-10 h-10 text-slate-300 mx-auto" />
-                  <h1 className="mt-4 text-lg font-bold text-slate-900">
+                <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl p-12 text-center">
+                  <Calendar className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+                  <h1 className="mt-4 text-lg font-bold text-slate-900 dark:text-white">
                     Không tìm thấy sự kiện
                   </h1>
-                  <p className="mt-1.5 text-sm text-slate-500">
+                  <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
                     Sự kiện bạn chọn có thể đã bị xóa hoặc không còn hiển thị công khai.
                   </p>
                   <button
                     type="button"
                     onClick={() => smoothNavigatePage('discover')}
-                    className="mt-5 px-5 py-2.5 text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full cursor-pointer transition-colors"
+                    className="mt-5 px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer transition-colors"
                   >
                     Quay lại trang Khám phá
                   </button>
@@ -1495,16 +1524,16 @@ export function UserLayout({
                 />
 
                 {/* Live Search, Filters & Sync Metrics Strip */}
-                <section className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 space-y-4">
+                <section className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl p-4 sm:p-5 space-y-4">
                   <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
                     <div className="relative flex-1 min-w-0">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
                         type="search"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder="Tìm kiếm sự kiện theo tên, địa điểm, đơn vị tổ chức..."
-                        className="w-full h-10 pl-10 pr-3.5 text-sm bg-slate-50/70 border border-slate-200/80 rounded-xl text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-slate-900 transition-colors"
+                        className="w-full h-10 pl-10 pr-3.5 text-sm bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200/80 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400 transition-colors"
                       />
                     </div>
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
@@ -1512,7 +1541,7 @@ export function UserLayout({
                         aria-label="Lọc theo danh mục"
                         value={categoryFilter}
                         onChange={(e) => setCategoryFilter(e.target.value)}
-                        className="h-10 px-3 text-sm font-medium bg-slate-50/70 border border-slate-200/80 rounded-xl text-slate-700 focus:bg-white focus:outline-none focus:border-slate-900 cursor-pointer transition-colors"
+                        className="h-10 px-3 text-sm font-medium bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200/80 dark:border-white/15 rounded-xl text-slate-700 dark:text-slate-200 focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400 cursor-pointer transition-colors"
                       >
                         <option value="all">Tất cả danh mục</option>
                         {EVENT_CATEGORIES.map((cat) => (
@@ -1525,7 +1554,7 @@ export function UserLayout({
                         aria-label="Lọc theo trạng thái"
                         value={statusFilter}
                         onChange={(e) => setStatusFilter(e.target.value as 'all' | EventStatus)}
-                        className="h-10 px-3 text-sm font-medium bg-slate-50/70 border border-slate-200/80 rounded-xl text-slate-700 focus:bg-white focus:outline-none focus:border-slate-900 cursor-pointer transition-colors"
+                        className="h-10 px-3 text-sm font-medium bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200/80 dark:border-white/15 rounded-xl text-slate-700 dark:text-slate-200 focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400 cursor-pointer transition-colors"
                       >
                         <option value="all">Tất cả trạng thái</option>
                         <option value="ongoing">Mở đăng ký</option>
@@ -1537,7 +1566,7 @@ export function UserLayout({
                         <button
                           type="button"
                           onClick={resetAllFilters}
-                          className="h-10 px-3.5 text-xs font-semibold text-slate-700 hover:text-slate-950 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                          className="h-10 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
                         >
                           Xóa lọc
                         </button>
@@ -1546,23 +1575,23 @@ export function UserLayout({
                   </div>
 
                   {/* Subtle Live Firestore Telemetry Strip */}
-                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+                  <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
                     <div className="flex flex-wrap items-center gap-4 sm:gap-6 tabular-nums">
                       <span>
                         Sự kiện công khai:{' '}
-                        <strong className="text-slate-900">
+                        <strong className="text-slate-900 dark:text-white">
                           <AnimatedNumber value={heroMetrics.totalEvents} />
                         </strong>
                       </span>
                       <span>
                         Lượt đăng ký:{' '}
-                        <strong className="text-slate-900">
+                        <strong className="text-slate-900 dark:text-white">
                           <AnimatedNumber value={heroMetrics.totalRegistrations} />
                         </strong>
                       </span>
                       <span>
                         Tỷ lệ lấp đầy:{' '}
-                        <strong className="text-rose-600">
+                        <strong className="text-rose-600 dark:text-rose-400">
                           <AnimatedNumber value={heroMetrics.avgFillRate} suffix="%" />
                         </strong>
                       </span>
@@ -1573,7 +1602,7 @@ export function UserLayout({
                         <button
                           type="button"
                           onClick={() => smoothNavigatePage('tickets', 'requests', true)}
-                          className="inline-flex items-center gap-1 font-semibold text-rose-600 hover:text-rose-700 cursor-pointer"
+                          className="inline-flex items-center gap-1 font-semibold text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           <span>Tạo yêu cầu tổ chức sự kiện</span>
@@ -1583,7 +1612,7 @@ export function UserLayout({
                         <button
                           type="button"
                           onClick={onSwitchToAdmin}
-                          className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:text-indigo-800 cursor-pointer"
+                          className="inline-flex items-center gap-1 font-semibold text-indigo-700 dark:text-indigo-300 hover:text-indigo-800 dark:hover:text-indigo-200 cursor-pointer"
                         >
                           <span>Mở Không gian Quản trị →</span>
                         </button>
@@ -1609,14 +1638,14 @@ export function UserLayout({
                   return (
                   <RevealBlock>
                     <section className="space-y-3">
-                      <h2 className="text-base font-bold text-slate-900">
+                      <h2 className="text-base font-bold text-slate-900 dark:text-white">
                         Sự kiện công khai tiêu biểu
                       </h2>
                       <article
                         onClick={() => smoothOpenEventDetail(featuredEvent.id)}
-                        className="group ef-card-sheen bg-white border border-slate-200/80 rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1 hover:border-orange-200 hover:shadow-[0_20px_42px_-16px_rgba(15,23,42,0.16)] cursor-pointer"
+                        className="group ef-card-sheen bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1 hover:border-orange-200 dark:hover:border-indigo-400/50 hover:shadow-[0_20px_42px_-16px_rgba(15,23,42,0.16)] dark:hover:shadow-[0_20px_42px_-16px_rgba(0,0,0,0.65)] cursor-pointer"
                       >
-                        <div className="lg:col-span-6 aspect-video lg:aspect-auto bg-slate-100 overflow-hidden">
+                        <div className="lg:col-span-6 aspect-video lg:aspect-auto bg-slate-100 dark:bg-slate-800 overflow-hidden">
                           <EventBanner
                             src={featuredEvent.bannerUrl}
                             alt={featuredEvent.title}
@@ -1642,7 +1671,7 @@ export function UserLayout({
                               <span
                                 className={`inline-flex items-center px-2.5 py-0.5 rounded-full border font-semibold ${
                                   featuredIsFull
-                                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                    ? 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-400/30 text-rose-700 dark:text-rose-300'
                                     : `${featuredMeta.bgClass} ${featuredMeta.textClass}`
                                 }`}
                               >
@@ -1650,15 +1679,15 @@ export function UserLayout({
                               </span>
                             </div>
 
-                            <h3 className="mt-2.5 text-xl sm:text-2xl font-bold text-slate-900 leading-snug group-hover:text-rose-600 transition-colors">
+                            <h3 className="mt-2.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white leading-snug group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
                               {featuredEvent.title}
                             </h3>
 
-                            <p className="mt-2.5 text-sm text-slate-600 line-clamp-3 leading-relaxed">
+                            <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed">
                               {featuredEvent.description}
                             </p>
 
-                            <div className="mt-4 space-y-1.5 text-xs text-slate-600">
+                            <div className="mt-4 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                               <div className="flex items-center gap-2 tabular-nums">
                                 <Calendar className="w-3.5 h-3.5 text-orange-500 shrink-0" />
                                 <span>{formatDateTimeVN(featuredEvent.startTime)}</span>
@@ -1670,18 +1699,20 @@ export function UserLayout({
                             </div>
                           </div>
 
-                          <div className="pt-4 border-t border-slate-100 space-y-3">
+                          <div className="pt-4 border-t border-slate-100 dark:border-white/10 space-y-3">
                             <div className="space-y-1.5">
                               <div className="flex items-center justify-between text-xs tabular-nums">
-                                <span className="text-slate-500">
+                                <span className="text-slate-500 dark:text-slate-400">
                                   Đã đăng ký:{' '}
-                                  <strong className="text-slate-900">
+                                  <strong className="text-slate-900 dark:text-white">
                                     {featuredRegistered}/{featuredEvent.maxSlots}
                                   </strong>
                                 </span>
                                 <span
                                   className={`font-semibold ${
-                                    featuredIsFull ? 'text-rose-600' : 'text-emerald-700'
+                                    featuredIsFull
+                                      ? 'text-rose-600 dark:text-rose-400'
+                                      : 'text-emerald-700 dark:text-emerald-400'
                                   }`}
                                 >
                                   {featuredIsFull
@@ -1707,7 +1738,7 @@ export function UserLayout({
                                   e.stopPropagation();
                                   smoothOpenEventDetail(featuredEvent.id);
                                 }}
-                                className="ef-btn-tactile w-full sm:w-auto h-11 sm:h-10 px-5 text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full cursor-pointer whitespace-nowrap"
+                                className="ef-btn-tactile w-full sm:w-auto h-11 sm:h-10 px-5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer whitespace-nowrap"
                               >
                                 Xem chi tiết &amp; Đăng ký
                               </button>
@@ -1728,11 +1759,11 @@ export function UserLayout({
                         ref={discoverCatRef}
                         role="tablist"
                         aria-label="Lọc theo danh mục sự kiện"
-                        className="relative inline-flex items-center gap-1 p-1 bg-slate-100/90 border border-slate-200/70 rounded-full"
+                        className="relative inline-flex items-center gap-1 p-1 bg-slate-100/90 dark:bg-slate-900/80 border border-slate-200/70 dark:border-white/15 rounded-full"
                       >
                         <span
                           aria-hidden="true"
-                          className="ef-sliding-pill pointer-events-none absolute top-0 left-0 rounded-full bg-white shadow-xs transition-[transform,width,opacity] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                          className="ef-sliding-pill pointer-events-none absolute top-0 left-0 rounded-full bg-white dark:bg-white shadow-xs transition-[transform,width,opacity] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                           style={{
                             width: `${discoverCatPill.width}px`,
                             height: `${discoverCatPill.height}px`,
@@ -1748,8 +1779,8 @@ export function UserLayout({
                           onClick={() => setCategoryFilter('all')}
                           className={`relative z-10 px-3.5 py-1.5 text-xs font-semibold rounded-full transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
                             categoryFilter === 'all'
-                              ? 'text-slate-900'
-                              : 'text-slate-600 hover:text-slate-900'
+                              ? 'text-slate-900 dark:text-slate-950'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                           }`}
                         >
                           Tất cả danh mục
@@ -1764,8 +1795,8 @@ export function UserLayout({
                             onClick={() => setCategoryFilter(cat)}
                             className={`relative z-10 px-3.5 py-1.5 text-xs font-semibold rounded-full transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
                               categoryFilter === cat
-                                ? 'text-slate-900'
-                                : 'text-slate-600 hover:text-slate-900'
+                                ? 'text-slate-900 dark:text-slate-950'
+                                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                             }`}
                           >
                             {cat}
@@ -1774,7 +1805,7 @@ export function UserLayout({
                       </div>
                     </div>
 
-                    <div className="text-xs font-medium text-slate-500 tabular-nums">
+                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
                       {eventsLoading
                         ? 'Đang đồng bộ Cloud Firestore...'
                         : `Hiển thị ${filteredEvents.length} sự kiện công khai`}
@@ -1786,7 +1817,7 @@ export function UserLayout({
                       {[1, 2, 3, 4, 5, 6].map((idx) => (
                         <div
                           key={idx}
-                          className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
+                          className="bg-white dark:bg-slate-900/75 border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden"
                         >
                           <div className="aspect-video ef-skeleton-shimmer" />
                           <div className="p-5 space-y-3">
@@ -1803,14 +1834,14 @@ export function UserLayout({
                       ))}
                     </div>
                   ) : filteredEvents.length === 0 ? (
-                    <div className="bg-white border border-slate-200 rounded-2xl p-8 sm:p-12 text-center">
-                      <Calendar className="w-10 h-10 text-slate-300 mx-auto" />
-                      <h2 className="mt-4 text-base font-bold text-slate-900">
+                    <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-8 sm:p-12 text-center">
+                      <Calendar className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+                      <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-white">
                         {publicEvents.length === 0
                           ? 'Hiện chưa có sự kiện công khai nào đang mở'
                           : 'Không tìm thấy sự kiện phù hợp'}
                       </h2>
-                      <p className="mt-1.5 text-sm text-slate-500 max-w-lg mx-auto">
+                      <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
                         {publicEvents.length === 0
                           ? 'Các sự kiện mới đang được Ban quản trị cập nhật trực tiếp trên hệ thống. Bạn có thể gửi yêu cầu tổ chức sự kiện riêng hoặc liên hệ để được hỗ trợ.'
                           : 'Thử thay đổi bộ lọc danh mục, trạng thái hoặc xóa từ khóa tìm kiếm.'}
@@ -1820,7 +1851,7 @@ export function UserLayout({
                           <button
                             type="button"
                             onClick={resetAllFilters}
-                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-full cursor-pointer transition-colors"
+                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer transition-colors"
                           >
                             Đặt lại bộ lọc
                           </button>
@@ -1829,7 +1860,7 @@ export function UserLayout({
                           <button
                             type="button"
                             onClick={() => onOpenAuth('login')}
-                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full cursor-pointer transition-colors"
+                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer transition-colors"
                           >
                             Đăng nhập / Đăng ký ngay
                           </button>
@@ -1838,7 +1869,7 @@ export function UserLayout({
                           <button
                             type="button"
                             onClick={() => smoothNavigatePage('tickets', 'requests', true)}
-                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full cursor-pointer transition-colors"
+                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer transition-colors"
                           >
                             Tạo yêu cầu tổ chức sự kiện
                           </button>
@@ -1847,7 +1878,7 @@ export function UserLayout({
                           <button
                             type="button"
                             onClick={() => smoothNavigatePage('contact')}
-                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-full cursor-pointer transition-colors"
+                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer transition-colors"
                           >
                             Liên hệ Ban quản trị
                           </button>
@@ -1888,10 +1919,10 @@ export function UserLayout({
                           >
                             <article
                               onClick={() => smoothOpenEventDetail(ev.id)}
-                              className="group h-full ef-card-sheen bg-white border border-slate-200/80 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1.5 hover:border-orange-200 hover:shadow-[0_18px_36px_-14px_rgba(15,23,42,0.16)] active:scale-[0.985] cursor-pointer"
+                              className="group h-full ef-card-sheen bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1.5 hover:border-orange-200 dark:hover:border-indigo-400/50 hover:shadow-[0_18px_36px_-14px_rgba(15,23,42,0.16)] dark:hover:shadow-[0_18px_36px_-14px_rgba(0,0,0,0.65)] active:scale-[0.985] cursor-pointer"
                             >
                               <div>
-                                <div className="relative aspect-video w-full overflow-hidden bg-slate-100">
+                                <div className="relative aspect-video w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                                   <EventBanner
                                     src={ev.bannerUrl}
                                     alt={ev.title}
@@ -1902,7 +1933,7 @@ export function UserLayout({
                                     <span
                                       className={`inline-flex items-center px-2.5 py-1 text-[11px] font-semibold border rounded-full shadow-xs backdrop-blur-xs ${
                                         isFull
-                                          ? 'bg-rose-50/95 border-rose-200 text-rose-700'
+                                          ? 'bg-rose-50/95 dark:bg-rose-950/90 border-rose-200 dark:border-rose-400/30 text-rose-700 dark:text-rose-200'
                                           : `${statusMeta.bgClass} ${statusMeta.textClass}`
                                       }`}
                                     >
@@ -1926,7 +1957,7 @@ export function UserLayout({
                                       className={`p-1.5 rounded-full shadow-xs cursor-pointer transition-all duration-200 hover:scale-110 ${
                                         isSaved
                                           ? 'bg-rose-500 text-white'
-                                          : 'bg-white/95 text-slate-600 hover:text-rose-600'
+                                          : 'bg-white/95 dark:bg-slate-950/80 text-slate-600 dark:text-slate-200 hover:text-rose-600 dark:hover:text-rose-400'
                                       }`}
                                     >
                                       <Bookmark
@@ -1950,24 +1981,24 @@ export function UserLayout({
                                       />
                                       <span className="truncate">{ev.category}</span>
                                     </span>
-                                    <span className="text-slate-500 tabular-nums shrink-0">
+                                    <span className="text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
                                       {formatShortDateVN(ev.startTime)}
                                     </span>
                                   </div>
 
-                                  <h3 className="mt-2 text-base font-bold text-slate-900 leading-snug line-clamp-2 group-hover:text-rose-600 transition-colors">
+                                  <h3 className="mt-2 text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
                                     {ev.title}
                                   </h3>
 
-                                  <div className="mt-3 space-y-1.5 text-xs text-slate-500">
+                                  <div className="mt-3 space-y-1.5 text-xs text-slate-500 dark:text-slate-400">
                                     <div className="flex items-center gap-2 tabular-nums">
-                                      <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      <Calendar className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
                                       <span className="truncate">
                                         {formatDateTimeVN(ev.startTime)}
                                       </span>
                                     </div>
                                     <div className="flex items-center gap-2">
-                                      <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      <MapPin className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
                                       <span className="truncate">{ev.location}</span>
                                     </div>
                                   </div>
@@ -1977,15 +2008,17 @@ export function UserLayout({
                               <div className="px-5 pb-5 pt-1">
                                 <div className="mb-3.5 space-y-1.5">
                                   <div className="flex items-center justify-between text-xs tabular-nums">
-                                    <span className="inline-flex items-center gap-1.5 text-slate-600">
-                                      <Users className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                    <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                                      <Users className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
                                       <span>
                                         {actualRegistered}/{ev.maxSlots} đã đăng ký
                                       </span>
                                     </span>
                                     <span
                                       className={`font-semibold ${
-                                        isFull ? 'text-rose-600' : 'text-slate-700'
+                                        isFull
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-slate-700 dark:text-slate-200'
                                       }`}
                                     >
                                       {isFull ? 'Hết chỗ' : `Còn ${remaining} chỗ`}
@@ -2003,14 +2036,14 @@ export function UserLayout({
                                   />
                                 </div>
 
-                                <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                                  <span className="text-xs text-slate-500 truncate inline-flex items-center gap-1">
+                                <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex items-center justify-between gap-2">
+                                  <span className="text-xs text-slate-500 dark:text-slate-400 truncate inline-flex items-center gap-1">
                                     {ev.organizer}
                                     {ev.organizerVerified !== false && (
-                                      <BadgeCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                                      <BadgeCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
                                     )}
                                   </span>
-                                  <span className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-full bg-slate-950 text-white group-hover:bg-rose-600 whitespace-nowrap shrink-0 transition-colors duration-200">
+                                  <span className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-full bg-slate-950 dark:bg-white text-white dark:text-slate-950 group-hover:bg-rose-600 dark:group-hover:bg-rose-500 dark:group-hover:text-white whitespace-nowrap shrink-0 transition-colors duration-200">
                                     {myReg
                                       ? 'Xem vé của tôi'
                                       : isFull || ev.status === 'paused' || ev.status === 'completed' || ev.status === 'cancelled'
@@ -2030,12 +2063,12 @@ export function UserLayout({
 
                 {/* Compact Enterprise Trust Strip + Cross-Page Link */}
                 <RevealBlock>
-                  <section className="bg-white border border-slate-200/80 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <section className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div className="space-y-1">
-                      <div className="text-xs font-semibold text-slate-900">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white">
                         Doanh nghiệp tổ chức sự kiện chuyên nghiệp trên EventFlow
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                         {ENTERPRISE_PARTNERS.map((p) => (
                           <span key={p.name}>{p.name}</span>
                         ))}
@@ -2044,7 +2077,7 @@ export function UserLayout({
                     <button
                       type="button"
                       onClick={() => smoothNavigatePage('services')}
-                      className="ef-btn-tactile w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 text-xs font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full whitespace-nowrap shrink-0 cursor-pointer"
+                      className="ef-btn-tactile w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 text-xs font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <span>Khám phá gói dịch vụ tổ chức</span>
                       <ArrowRight className="w-3.5 h-3.5" />
@@ -2059,8 +2092,10 @@ export function UserLayout({
               <section className="space-y-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
-                    <h1 className="text-2xl font-bold text-slate-900">Sự kiện của tôi</h1>
-                    <p className="mt-1 text-sm text-slate-500">
+                    <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
+                      Sự kiện của tôi
+                    </h1>
+                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
                       Quản lý vé QR các sự kiện bạn đã đăng ký tham gia và theo dõi các yêu cầu tổ
                       chức sự kiện của bạn.
                     </p>
@@ -2073,7 +2108,7 @@ export function UserLayout({
                         openNewRequestForm();
                         onNavigatePage('tickets', 'requests');
                       }}
-                      className="ef-btn-tactile w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+                      className="ef-btn-tactile w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full shadow-xs cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Plus className="w-4 h-4" />
                       <span>Tạo yêu cầu tổ chức sự kiện</span>
@@ -2082,16 +2117,16 @@ export function UserLayout({
                 </div>
 
                 {!currentUser ? (
-                  <div className="bg-white border border-slate-200 rounded-2xl p-8 sm:p-10 text-center">
-                    <Ticket className="w-10 h-10 text-slate-300 mx-auto" />
-                    <p className="mt-3 text-sm text-slate-600">
+                  <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-8 sm:p-10 text-center">
+                    <Ticket className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+                    <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
                       Hãy đăng nhập để xem sự kiện bạn đã đăng ký tham gia hoặc gửi yêu cầu tổ chức
                       sự kiện mới.
                     </p>
                     <button
                       type="button"
                       onClick={() => onOpenAuth('login')}
-                      className="mt-4 min-h-[44px] px-5 py-2.5 text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full cursor-pointer"
+                      className="mt-4 min-h-[44px] px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer"
                     >
                       Đăng nhập ngay
                     </button>
@@ -2104,11 +2139,11 @@ export function UserLayout({
                         ref={myEventsTabRef}
                         role="tablist"
                         aria-label="Phân mục Sự kiện của tôi"
-                        className="relative w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200/80 rounded-full"
+                        className="relative w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200/80 dark:border-white/15 rounded-full"
                       >
                         <span
                           aria-hidden="true"
-                          className="ef-sliding-pill pointer-events-none absolute top-0 left-0 rounded-full bg-white shadow-xs transition-[transform,width,opacity] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+                          className="ef-sliding-pill pointer-events-none absolute top-0 left-0 rounded-full bg-white dark:bg-white shadow-xs transition-[transform,width,opacity] duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                           style={{
                             width: `${myEventsTabPill.width}px`,
                             height: `${myEventsTabPill.height}px`,
@@ -2129,8 +2164,8 @@ export function UserLayout({
                           }}
                           className={`relative z-10 min-h-[40px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs sm:text-sm rounded-full transition-colors cursor-pointer whitespace-nowrap ${
                             myEventsTab === 'registered'
-                              ? 'text-slate-900 font-semibold'
-                              : 'text-slate-600 hover:text-slate-900 font-medium'
+                              ? 'text-slate-900 dark:text-slate-950 font-semibold'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium'
                           }`}
                         >
                           <Ticket className="w-3.5 h-3.5 shrink-0" />
@@ -2150,8 +2185,8 @@ export function UserLayout({
                           }}
                           className={`relative z-10 min-h-[40px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs sm:text-sm rounded-full transition-colors cursor-pointer whitespace-nowrap ${
                             myEventsTab === 'requests'
-                              ? 'text-slate-900 font-semibold'
-                              : 'text-slate-600 hover:text-slate-900 font-medium'
+                              ? 'text-slate-900 dark:text-slate-950 font-semibold'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium'
                           }`}
                         >
                           <ClipboardList className="w-3.5 h-3.5 shrink-0" />
@@ -2174,18 +2209,18 @@ export function UserLayout({
                       {myEventsTab === 'registered' && (
                         <div>
                         {myRegistrations.length === 0 ? (
-                          <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center">
-                            <Ticket className="w-10 h-10 text-slate-300 mx-auto" />
-                            <h2 className="mt-3 text-base font-semibold text-slate-900">
+                          <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-10 text-center">
+                            <Ticket className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+                            <h2 className="mt-3 text-base font-semibold text-slate-900 dark:text-white">
                               Bạn chưa đăng ký sự kiện nào
                             </h2>
-                            <p className="mt-1 text-sm text-slate-500">
+                            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
                               Khám phá các sự kiện công khai đang mở để đăng ký giữ chỗ và nhận mã QR.
                             </p>
                             <button
                               type="button"
                               onClick={() => smoothNavigatePage('discover')}
-                              className="mt-4 px-5 py-2.5 text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full cursor-pointer"
+                              className="mt-4 px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer"
                             >
                               Xem sự kiện đang mở
                             </button>
@@ -2217,7 +2252,7 @@ export function UserLayout({
                                   <article
                                     onMouseMove={(e) => handle3DTiltMove(e, 8, false)}
                                     onMouseLeave={handle3DTiltLeave}
-                                    className="ef-ticket-3d h-full bg-white border border-slate-200/90 hover:border-indigo-200 rounded-2xl shadow-xs flex flex-col sm:flex-row"
+                                    className="ef-ticket-3d h-full bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200/90 dark:border-white/15 hover:border-indigo-200 dark:hover:border-indigo-400/50 rounded-2xl shadow-xs flex flex-col sm:flex-row"
                                   >
                                     {/* Clipped Background Accent Strip & Interactive Holographic Glare Overlay */}
                                     <div
@@ -2227,7 +2262,7 @@ export function UserLayout({
                                       <div
                                         className={`h-1 w-full ${
                                           reg.status === 'cancelled'
-                                            ? 'bg-slate-300'
+                                            ? 'bg-slate-300 dark:bg-slate-700'
                                             : reg.status === 'attended'
                                             ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-500'
                                             : 'bg-gradient-to-r from-indigo-600 via-rose-500 to-orange-400'
@@ -2241,10 +2276,13 @@ export function UserLayout({
                                       <div>
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                           <div className="flex items-center gap-2">
-                                            <span className="font-mono text-[10px] font-bold tracking-wider uppercase text-slate-400">
+                                            <span className="font-mono text-[10px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500">
                                               E-TICKET
                                             </span>
-                                            <span aria-hidden="true" className="text-slate-300">
+                                            <span
+                                              aria-hidden="true"
+                                              className="text-slate-300 dark:text-slate-600"
+                                            >
                                               ·
                                             </span>
                                             <span
@@ -2253,19 +2291,21 @@ export function UserLayout({
                                               {statusMeta.label}
                                             </span>
                                           </div>
-                                          <span className="text-xs text-slate-400 tabular-nums">
+                                          <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
                                             ĐK: {formatShortDateVN(reg.registeredAt)}
                                           </span>
                                         </div>
 
-                                        <h3 className="mt-2.5 text-lg font-bold text-slate-900 leading-snug">
+                                        <h3 className="mt-2.5 text-lg font-bold text-slate-900 dark:text-white leading-snug">
                                           {reg.eventTitle}
                                         </h3>
 
-                                        <div className="mt-3 space-y-1 text-xs text-slate-600">
+                                        <div className="mt-3 space-y-1 text-xs text-slate-600 dark:text-slate-300">
                                           <div>
                                             Người tham dự:{' '}
-                                            <strong className="text-slate-900">{reg.guestName}</strong>{' '}
+                                            <strong className="text-slate-900 dark:text-white">
+                                              {reg.guestName}
+                                            </strong>{' '}
                                             {reg.guestPhone ? `(${reg.guestPhone})` : ''}
                                           </div>
                                           {linkedEvent && (
@@ -2279,29 +2319,29 @@ export function UserLayout({
                                             </div>
                                           )}
                                           {reg.checkedInAt && (
-                                            <div className="text-emerald-700 font-semibold tabular-nums">
+                                            <div className="text-emerald-700 dark:text-emerald-400 font-semibold tabular-nums">
                                               Đã Check-in lúc: {formatDateTimeVN(reg.checkedInAt)}
                                             </div>
                                           )}
                                         </div>
 
-                                        <div className="mt-3 p-2.5 rounded-xl bg-slate-50/90 border border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                        <div className="mt-3 p-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-950/65 border border-slate-200/80 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
                                           <div className="min-w-0">
-                                            <span className="text-[11px] text-slate-500 block">
+                                            <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
                                               Mã đăng ký (Firestore ID)
                                             </span>
-                                            <span className="font-mono text-[11px] font-semibold text-slate-800 break-all">
+                                            <span className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200 break-all">
                                               {reg.id}
                                             </span>
                                           </div>
                                           <button
                                             type="button"
                                             onClick={() => handleCopyRegId(reg.id)}
-                                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer shrink-0"
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900/90 hover:bg-slate-100 dark:hover:bg-white/10 border border-slate-200 dark:border-white/15 rounded-lg cursor-pointer shrink-0"
                                           >
                                             {copiedRegId === reg.id ? (
                                               <>
-                                                <Check className="w-3 h-3 text-emerald-600" />
+                                                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                                                 <span>Đã chép</span>
                                               </>
                                             ) : (
@@ -2314,8 +2354,8 @@ export function UserLayout({
                                         </div>
                                       </div>
 
-                                      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
-                                        <span className="font-mono text-xs font-semibold text-slate-700">
+                                      <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center justify-between gap-2.5">
+                                        <span className="font-mono text-xs font-semibold text-slate-700 dark:text-slate-300">
                                           Vé QR: {reg.ticketCode}
                                         </span>
                                         <div className="flex flex-wrap items-center gap-2">
@@ -2323,7 +2363,7 @@ export function UserLayout({
                                             <button
                                               type="button"
                                               onClick={() => smoothOpenEventDetail(linkedEvent.id)}
-                                              className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-full cursor-pointer transition-colors"
+                                              className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer transition-colors"
                                             >
                                               Chi tiết
                                             </button>
@@ -2336,7 +2376,7 @@ export function UserLayout({
                                                 setRatingValue(5);
                                                 setRatingComment('');
                                               }}
-                                              className="min-h-[38px] inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-full cursor-pointer transition-colors"
+                                              className="min-h-[38px] inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 rounded-full cursor-pointer transition-colors"
                                             >
                                               <Star className="w-3.5 h-3.5" />
                                               <span>Đánh giá</span>
@@ -2347,7 +2387,7 @@ export function UserLayout({
                                               type="button"
                                               disabled={cancellingRegId === reg.id}
                                               onClick={() => setConfirmCancelTicketReg(reg)}
-                                              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-full cursor-pointer transition-colors disabled:opacity-60"
+                                              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 rounded-full cursor-pointer transition-colors disabled:opacity-60"
                                             >
                                               {cancellingRegId === reg.id && (
                                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2364,28 +2404,28 @@ export function UserLayout({
                                     </div>
 
                                     {/* Right VIP Ticket Stub with Dashed Perforation Seam & Punch-Out Notches */}
-                                    <div className="relative z-10 sm:w-48 bg-slate-50/90 border-t sm:border-t-0 sm:border-l border-dashed border-slate-300 rounded-b-2xl sm:rounded-bl-none sm:rounded-r-2xl p-4 sm:p-5 flex flex-col items-center justify-center text-center shrink-0">
+                                    <div className="relative z-10 sm:w-48 bg-slate-50/90 dark:bg-slate-950/60 border-t sm:border-t-0 sm:border-l border-dashed border-slate-300 dark:border-white/20 rounded-b-2xl sm:rounded-bl-none sm:rounded-r-2xl p-4 sm:p-5 flex flex-col items-center justify-center text-center shrink-0">
                                       {/* Desktop top & bottom stub notches */}
                                       <span
                                         aria-hidden="true"
-                                        className="hidden sm:block pointer-events-none absolute -top-2.5 -left-2.5 w-5 h-5 rounded-full bg-[#F8FAFC] border border-slate-200/90"
+                                        className="hidden sm:block pointer-events-none absolute -top-2.5 -left-2.5 w-5 h-5 rounded-full bg-[#F8FAFC] dark:bg-slate-950 border border-slate-200/90 dark:border-white/15"
                                       />
                                       <span
                                         aria-hidden="true"
-                                        className="hidden sm:block pointer-events-none absolute -bottom-2.5 -left-2.5 w-5 h-5 rounded-full bg-[#F8FAFC] border border-slate-200/90"
+                                        className="hidden sm:block pointer-events-none absolute -bottom-2.5 -left-2.5 w-5 h-5 rounded-full bg-[#F8FAFC] dark:bg-slate-950 border border-slate-200/90 dark:border-white/15"
                                       />
                                       {/* Mobile left & right stub notches */}
                                       <span
                                         aria-hidden="true"
-                                        className="sm:hidden pointer-events-none absolute -top-2.5 -left-2.5 w-5 h-5 rounded-full bg-[#F8FAFC] border border-slate-200/90"
+                                        className="sm:hidden pointer-events-none absolute -top-2.5 -left-2.5 w-5 h-5 rounded-full bg-[#F8FAFC] dark:bg-slate-950 border border-slate-200/90 dark:border-white/15"
                                       />
                                       <span
                                         aria-hidden="true"
-                                        className="sm:hidden pointer-events-none absolute -top-2.5 -right-2.5 w-5 h-5 rounded-full bg-[#F8FAFC] border border-slate-200/90"
+                                        className="sm:hidden pointer-events-none absolute -top-2.5 -right-2.5 w-5 h-5 rounded-full bg-[#F8FAFC] dark:bg-slate-950 border border-slate-200/90 dark:border-white/15"
                                       />
 
                                       <div className="ef-ticket-qr-pop flex flex-col items-center">
-                                        <div className="p-2.5 bg-white rounded-xl border border-slate-200/90 shadow-xs">
+                                        <div className="p-2.5 bg-white rounded-xl border border-slate-200/90 dark:border-white/20 shadow-xs">
                                           <QRCodeSVG
                                             value={qrPayload}
                                             size={104}
@@ -2393,10 +2433,10 @@ export function UserLayout({
                                             fgColor={reg.status === 'cancelled' ? '#94A3B8' : '#0F172A'}
                                           />
                                         </div>
-                                        <span className="mt-2.5 font-mono text-[11px] font-bold text-slate-800 tracking-wide">
+                                        <span className="mt-2.5 font-mono text-[11px] font-bold text-slate-800 dark:text-slate-100 tracking-wide">
                                           {reg.ticketCode}
                                         </span>
-                                        <span className="mt-0.5 text-[11px] text-slate-500">
+                                        <span className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                                           {reg.status === 'cancelled'
                                             ? 'Đã hủy'
                                             : 'Quét QR Check-in'}
@@ -2418,9 +2458,9 @@ export function UserLayout({
                         {showCreateRequestForm ? (
                           <div
                             ref={reqFormContainerRef}
-                            className="max-w-4xl mx-auto bg-white border border-slate-200 rounded-2xl p-4 sm:p-8 space-y-6 animate-ef-form-spring"
+                            className="max-w-4xl mx-auto bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-4 sm:p-8 space-y-6 animate-ef-form-spring"
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-white/10 pb-4">
                               <div>
                                 <button
                                   type="button"
@@ -2428,17 +2468,17 @@ export function UserLayout({
                                     resetRequestFormFields();
                                     setShowCreateRequestForm(false);
                                   }}
-                                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 mb-2 cursor-pointer"
+                                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white mb-2 cursor-pointer"
                                 >
                                   <ArrowLeft className="w-3.5 h-3.5" />
                                   <span>Quay lại danh sách yêu cầu</span>
                                 </button>
-                                <h2 className="text-xl font-bold text-slate-900">
+                                <h2 className="text-xl font-bold text-slate-900 dark:text-white">
                                   {editingRequestId
                                     ? 'Chỉnh sửa yêu cầu tổ chức sự kiện'
                                     : 'Tạo yêu cầu tổ chức sự kiện mới'}
                                 </h2>
-                                <p className="mt-1 text-xs sm:text-sm text-slate-500">
+                                <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
                                   {editingRequestId
                                     ? 'Bạn có thể điều chỉnh thông tin và dịch vụ đi kèm khi yêu cầu vẫn đang ở trạng thái Chờ duyệt.'
                                     : 'Điền thông tin chương trình và chọn các dịch vụ đi kèm. Yêu cầu sẽ được đồng bộ lên Cloud Firestore để Admin phê duyệt.'}
@@ -2447,8 +2487,8 @@ export function UserLayout({
                             </div>
 
                             {bookingPackageLabel && (
-                              <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-indigo-50/80 border border-indigo-200 text-indigo-900 text-xs sm:text-sm animate-ef-fade-in">
-                                <Layers className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                              <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-400/30 text-indigo-900 dark:text-indigo-200 text-xs sm:text-sm animate-ef-fade-in">
+                                <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
                                 <div className="flex-1">
                                   Đã chọn sẵn cấu hình từ trang Dịch vụ:{' '}
                                   <strong className="font-semibold">{bookingPackageLabel}</strong>.
@@ -2460,9 +2500,9 @@ export function UserLayout({
                             {reqFormError && (
                               <div
                                 role="alert"
-                                className="flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm animate-ef-fade-in"
+                                className="flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-400/30 text-rose-800 dark:text-rose-200 text-xs sm:text-sm animate-ef-fade-in"
                               >
-                                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                                 <div className="flex-1 font-medium leading-relaxed">
                                   {reqFormError}
                                 </div>
@@ -2470,7 +2510,7 @@ export function UserLayout({
                                   type="button"
                                   aria-label="Đóng thông báo lỗi"
                                   onClick={() => setReqFormError(null)}
-                                  className="p-0.5 text-rose-500 hover:text-rose-700 rounded cursor-pointer"
+                                  className="p-0.5 text-rose-500 dark:text-rose-300 hover:text-rose-700 dark:hover:text-rose-200 rounded cursor-pointer"
                                 >
                                   <X className="w-3.5 h-3.5" />
                                 </button>
@@ -2480,7 +2520,7 @@ export function UserLayout({
                             <form onSubmit={handleSubmitEventRequest} noValidate className="space-y-6">
                               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                                 <div className="sm:col-span-2">
-                                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Tên sự kiện dự kiến <span className="text-rose-500">*</span>
                                   </label>
                                   <input
@@ -2489,17 +2529,17 @@ export function UserLayout({
                                     value={reqTitle}
                                     onChange={(e) => setReqTitle(e.target.value)}
                                     placeholder="Ví dụ: Hội nghị Khách hàng & Đối tác Khu vực Phía Nam 2026"
-                                    className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
                                   />
                                 </div>
                                 <div>
-                                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Loại hình sự kiện
                                   </label>
                                   <select
                                     value={reqCategory}
                                     onChange={(e) => setReqCategory(e.target.value)}
-                                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
                                   >
                                     {EVENT_CATEGORIES.map((c) => (
                                       <option key={c} value={c}>
@@ -2512,7 +2552,7 @@ export function UserLayout({
 
                               {reqCategory === 'Khác' && (
                                 <div className="animate-ef-fade-in">
-                                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Nhập tên loại hình sự kiện cụ thể{' '}
                                     <span className="text-rose-500">*</span>
                                   </label>
@@ -2522,14 +2562,14 @@ export function UserLayout({
                                     value={reqCustomCategory}
                                     onChange={(e) => setReqCustomCategory(e.target.value)}
                                     placeholder="Ví dụ: Ngày hội Gia đình, Giải chạy Marathon, Triển lãm Sản phẩm..."
-                                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
                                   />
                                 </div>
                               )}
 
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div>
-                                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Họ và tên người liên hệ <span className="text-rose-500">*</span>
                                   </label>
                                   <input
@@ -2538,11 +2578,11 @@ export function UserLayout({
                                     value={reqClientName}
                                     onChange={(e) => setReqClientName(e.target.value)}
                                     placeholder="Nguyễn Văn An"
-                                    className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
                                   />
                                 </div>
                                 <div>
-                                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Số điện thoại liên hệ
                                   </label>
                                   <input
@@ -2550,14 +2590,14 @@ export function UserLayout({
                                     value={reqClientPhone}
                                     onChange={(e) => setReqClientPhone(e.target.value)}
                                     placeholder="0901 234 567"
-                                    className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900 tabular-nums"
+                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400 tabular-nums"
                                   />
                                 </div>
                               </div>
 
                               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                                 <div>
-                                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Đơn vị / Người đứng tên tổ chức
                                   </label>
                                   <input
@@ -2565,11 +2605,11 @@ export function UserLayout({
                                     required
                                     value={reqOrganizerName}
                                     onChange={(e) => setReqOrganizerName(e.target.value)}
-                                    className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
                                   />
                                 </div>
                                 <div>
-                                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Thời gian bắt đầu dự kiến
                                   </label>
                                   <input
@@ -2577,11 +2617,11 @@ export function UserLayout({
                                     required
                                     value={reqStartTime}
                                     onChange={(e) => setReqStartTime(e.target.value)}
-                                    className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
                                   />
                                 </div>
                                 <div>
-                                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Thời gian kết thúc dự kiến
                                   </label>
                                   <input
@@ -2589,14 +2629,14 @@ export function UserLayout({
                                     required
                                     value={reqEndTime}
                                     onChange={(e) => setReqEndTime(e.target.value)}
-                                    className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
                                   />
                                 </div>
                               </div>
 
                               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                                 <div className="sm:col-span-2">
-                                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Địa điểm dự kiến tổ chức
                                   </label>
                                   <input
@@ -2605,11 +2645,11 @@ export function UserLayout({
                                     value={reqLocation}
                                     onChange={(e) => setReqLocation(e.target.value)}
                                     placeholder="Tên khách sạn / trung tâm hội nghị hoặc khu vực..."
-                                    className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
                                   />
                                 </div>
                                 <div>
-                                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Quy mô khách dự kiến
                                   </label>
                                   <input
@@ -2619,13 +2659,13 @@ export function UserLayout({
                                     required
                                     value={reqMaxSlots}
                                     onChange={(e) => setReqMaxSlots(Number(e.target.value) || 50)}
-                                    className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900 tabular-nums"
+                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400 tabular-nums"
                                   />
                                 </div>
                               </div>
 
                               <div>
-                                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                   Mô tả mục tiêu &amp; yêu cầu tổng quan
                                 </label>
                                 <textarea
@@ -2634,7 +2674,7 @@ export function UserLayout({
                                   value={reqDescription}
                                   onChange={(e) => setReqDescription(e.target.value)}
                                   placeholder="Nội dung chính, đối tượng khách mời VIP/đại biểu, yêu cầu đặc biệt..."
-                                  className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                                  className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
                                 />
                               </div>
 
@@ -2674,21 +2714,21 @@ export function UserLayout({
                                 onChangeCustomServiceName={setReqCustomServiceName}
                               />
 
-                              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-3 border-t border-slate-200">
+                              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-3 border-t border-slate-200 dark:border-white/10">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     resetRequestFormFields();
                                     setShowCreateRequestForm(false);
                                   }}
-                                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-full cursor-pointer"
+                                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer"
                                 >
                                   Hủy
                                 </button>
                                 <button
                                   type="submit"
                                   disabled={reqSubmitting}
-                                  className="ef-btn-tactile w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full cursor-pointer disabled:opacity-60"
+                                  className="ef-btn-tactile w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer disabled:opacity-60"
                                 >
                                   {reqSubmitting ? (
                                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -2710,54 +2750,54 @@ export function UserLayout({
                           <>
                             {/* Compact KPI Summary Strip for Organization Requests */}
                             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                                <div className="text-xs font-medium text-slate-500">
+                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4">
+                                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                                   Tổng yêu cầu đã gửi
                                 </div>
-                                <div className="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">
+                                <div className="mt-1.5 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
                                   <AnimatedNumber value={requestStats.total} />
                                 </div>
                               </div>
-                              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                                <div className="text-xs font-medium text-slate-500">
+                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4">
+                                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                                   Đang chờ Admin duyệt
                                 </div>
-                                <div className="mt-1.5 text-2xl font-bold text-amber-600 tabular-nums">
+                                <div className="mt-1.5 text-2xl font-bold text-amber-600 dark:text-amber-400 tabular-nums">
                                   <AnimatedNumber value={requestStats.pending} />
                                 </div>
                               </div>
-                              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                                <div className="text-xs font-medium text-slate-500">
+                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4">
+                                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                                   Đang lên kế hoạch
                                 </div>
-                                <div className="mt-1.5 text-2xl font-bold text-indigo-600 tabular-nums">
+                                <div className="mt-1.5 text-2xl font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
                                   <AnimatedNumber value={requestStats.planning} />
                                 </div>
                               </div>
-                              <div className="bg-white border border-slate-200 rounded-xl p-4">
-                                <div className="text-xs font-medium text-slate-500">
+                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4">
+                                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                                   Đã xác nhận triển khai
                                 </div>
-                                <div className="mt-1.5 text-2xl font-bold text-emerald-600 tabular-nums">
+                                <div className="mt-1.5 text-2xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
                                   <AnimatedNumber value={requestStats.confirmed} />
                                 </div>
                               </div>
                             </div>
 
                             {myRequests.length === 0 ? (
-                              <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center">
-                                <ClipboardList className="w-10 h-10 text-slate-300 mx-auto" />
-                                <h2 className="mt-3 text-base font-bold text-slate-900">
+                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-10 text-center">
+                                <ClipboardList className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+                                <h2 className="mt-3 text-base font-bold text-slate-900 dark:text-white">
                                   Bạn chưa gửi yêu cầu tổ chức sự kiện nào
                                 </h2>
-                                <p className="mt-1 text-sm text-slate-500 max-w-md mx-auto">
+                                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                                   Gửi yêu cầu tổ chức kèm các dịch vụ đi kèm để Ban quản trị tiếp
                                   nhận và phê duyệt trực tiếp trên Cloud Firestore.
                                 </p>
                                 <button
                                   type="button"
                                   onClick={() => setShowCreateRequestForm(true)}
-                                  className="ef-btn-tactile mt-4 inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full cursor-pointer"
+                                  className="ef-btn-tactile mt-4 inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer"
                                 >
                                   <Plus className="w-4 h-4" />
                                   <span>+ Tạo yêu cầu tổ chức sự kiện</span>
@@ -2796,10 +2836,10 @@ export function UserLayout({
                                     <article
                                       key={ev.id}
                                       style={{ animationDelay: `${Math.min(idx, 5) * 60}ms` }}
-                                      className="animate-ef-fade-up bg-white border border-slate-200 rounded-2xl overflow-hidden"
+                                      className="animate-ef-fade-up bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden"
                                     >
                                       <div className="grid grid-cols-1 lg:grid-cols-12">
-                                        <div className="lg:col-span-4 aspect-video lg:aspect-auto bg-slate-100">
+                                        <div className="lg:col-span-4 aspect-video lg:aspect-auto bg-slate-100 dark:bg-slate-800">
                                           <EventBanner
                                             src={ev.bannerUrl}
                                             alt={ev.title}
@@ -2813,7 +2853,7 @@ export function UserLayout({
                                             <div>
                                               <div className="flex flex-wrap items-center gap-2 text-xs">
                                                 {unreadRequestIds.has(ev.id) && (
-                                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 font-bold bg-rose-50 text-rose-600 border border-rose-200 rounded-md">
+                                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 font-bold bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-400/30 rounded-md">
                                                     <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
                                                     <span>Mới cập nhật</span>
                                                   </span>
@@ -2838,8 +2878,8 @@ export function UserLayout({
                                                 <span
                                                   className={`px-2.5 py-1 font-medium border rounded-md ${
                                                     ev.isPublic
-                                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                                      : 'bg-slate-50 border-slate-200 text-slate-600'
+                                                      ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
+                                                      : 'bg-slate-50 dark:bg-white/5 border-slate-200 dark:border-white/15 text-slate-600 dark:text-slate-300'
                                                   }`}
                                                 >
                                                   {ev.isPublic
@@ -2848,15 +2888,15 @@ export function UserLayout({
                                                 </span>
                                               </div>
 
-                                              <h3 className="mt-2.5 text-lg sm:text-xl font-bold text-slate-900">
+                                              <h3 className="mt-2.5 text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
                                                 {ev.title}
                                               </h3>
                                             </div>
 
-                                            <div className="text-left sm:text-right text-xs text-slate-500 tabular-nums shrink-0">
+                                            <div className="text-left sm:text-right text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
                                               <div>Quy mô dự kiến: {ev.maxSlots} khách</div>
                                               {ev.isPublic && (
-                                                <div className="mt-0.5 font-semibold text-indigo-700">
+                                                <div className="mt-0.5 font-semibold text-indigo-700 dark:text-indigo-300">
                                                   Đã đăng ký: {getLiveRegisteredCount(ev)}/{ev.maxSlots}
                                                 </div>
                                               )}
@@ -2864,8 +2904,8 @@ export function UserLayout({
                                           </div>
 
                                           {/* Visual 3-Step Approval Timeline */}
-                                          <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50/90 border border-slate-200/80 space-y-2.5">
-                                            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                                          <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50/90 dark:bg-slate-950/65 border border-slate-200/80 dark:border-white/10 space-y-2.5">
+                                            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                                               <span>Tiến trình phê duyệt yêu cầu</span>
                                               <span className={planMeta.textClass}>{planMeta.label}</span>
                                             </div>
@@ -2884,8 +2924,8 @@ export function UserLayout({
                                                           : isReached
                                                           ? isCurrent && ev.planningStatus === 'confirmed'
                                                             ? 'bg-emerald-500'
-                                                            : 'bg-indigo-600'
-                                                          : 'bg-slate-200'
+                                                            : 'bg-indigo-600 dark:bg-indigo-500'
+                                                          : 'bg-slate-200 dark:bg-white/10'
                                                       }`}
                                                     />
                                                     <div className="flex items-center gap-1.5 text-[11px] leading-tight">
@@ -2897,7 +2937,7 @@ export function UserLayout({
                                                             ? isCurrent && ev.planningStatus === 'confirmed'
                                                               ? 'bg-emerald-600 text-white'
                                                               : 'bg-indigo-600 text-white'
-                                                            : 'bg-slate-200 text-slate-500'
+                                                            : 'bg-slate-200 dark:bg-white/15 text-slate-500 dark:text-slate-400'
                                                         }`}
                                                       >
                                                         {isFinalReject ? (
@@ -2911,12 +2951,12 @@ export function UserLayout({
                                                       <span
                                                         className={`truncate ${
                                                           isFinalReject
-                                                            ? 'font-bold text-rose-700'
+                                                            ? 'font-bold text-rose-700 dark:text-rose-300'
                                                             : isCurrent
-                                                            ? 'font-bold text-slate-900'
+                                                            ? 'font-bold text-slate-900 dark:text-white'
                                                             : isReached
-                                                            ? 'font-medium text-slate-700'
-                                                            : 'text-slate-400'
+                                                            ? 'font-medium text-slate-700 dark:text-slate-200'
+                                                            : 'text-slate-400 dark:text-slate-500'
                                                         }`}
                                                       >
                                                         {step.label}
@@ -2928,7 +2968,7 @@ export function UserLayout({
                                             </div>
                                           </div>
 
-                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-600">
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-600 dark:text-slate-300">
                                             <div className="flex items-center gap-2 tabular-nums">
                                               <Calendar className="w-4 h-4 text-rose-500 shrink-0" />
                                               <span>
@@ -2942,7 +2982,7 @@ export function UserLayout({
                                             </div>
                                           </div>
 
-                                          <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
+                                          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
                                             {ev.description}
                                           </p>
 
@@ -2956,16 +2996,16 @@ export function UserLayout({
                                           )}
 
                                           {/* Requested Services Progress */}
-                                          <div className="pt-4 border-t border-slate-100 space-y-2.5">
-                                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-800">
+                                          <div className="pt-4 border-t border-slate-100 dark:border-white/10 space-y-2.5">
+                                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
                                               <span className="inline-flex items-center gap-1.5">
-                                                <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                                                <Layers className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                                                 <span>
                                                   Dịch vụ đi kèm đã yêu cầu (
                                                   {ev.requestedServices.length})
                                                 </span>
                                               </span>
-                                              <div className="flex items-center gap-3 font-normal text-slate-500">
+                                              <div className="flex items-center gap-3 font-normal text-slate-500 dark:text-slate-400">
                                                 <span>
                                                   Khách mời dự kiến: {ev.invitedGuests.length}
                                                 </span>
@@ -2973,7 +3013,7 @@ export function UserLayout({
                                                   <button
                                                     type="button"
                                                     onClick={() => smoothOpenEventDetail(ev.id)}
-                                                    className="font-semibold text-indigo-700 hover:text-indigo-800 cursor-pointer"
+                                                    className="font-semibold text-indigo-700 dark:text-indigo-300 hover:text-indigo-800 dark:hover:text-indigo-200 cursor-pointer"
                                                   >
                                                     Xem trang công khai →
                                                   </button>
@@ -2982,7 +3022,7 @@ export function UserLayout({
                                             </div>
 
                                             {ev.requestedServices.length === 0 ? (
-                                              <p className="text-xs text-slate-500">
+                                              <p className="text-xs text-slate-500 dark:text-slate-400">
                                                 Chưa có dịch vụ đi kèm được ghi nhận.
                                               </p>
                                             ) : (
@@ -2994,10 +3034,10 @@ export function UserLayout({
                                                   return (
                                                     <div
                                                       key={srv.id}
-                                                      className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1"
+                                                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/65 border border-slate-200 dark:border-white/10 space-y-1"
                                                     >
                                                       <div className="flex items-start justify-between gap-2">
-                                                        <span className="text-xs font-semibold text-slate-900">
+                                                        <span className="text-xs font-semibold text-slate-900 dark:text-white">
                                                           {srv.serviceName}
                                                         </span>
                                                         <span
@@ -3007,17 +3047,17 @@ export function UserLayout({
                                                         </span>
                                                       </div>
                                                       {srv.quantityOrScope && (
-                                                        <div className="text-[11px] text-slate-600">
+                                                        <div className="text-[11px] text-slate-600 dark:text-slate-300">
                                                           Quy mô: {srv.quantityOrScope}
                                                         </div>
                                                       )}
                                                       {srv.clientNote && (
-                                                        <div className="text-[11px] text-slate-500">
+                                                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                                           Ghi chú của bạn: {srv.clientNote}
                                                         </div>
                                                       )}
                                                       {srv.adminNote && (
-                                                        <div className="text-[11px] text-indigo-700 font-medium">
+                                                        <div className="text-[11px] text-indigo-700 dark:text-indigo-300 font-medium">
                                                           Phản hồi Admin: {srv.adminNote}
                                                         </div>
                                                       )}
@@ -3032,29 +3072,31 @@ export function UserLayout({
                                           <div
                                             className={`p-3.5 rounded-xl border space-y-1.5 ${
                                               isRejected
-                                                ? 'bg-rose-50/70 border-rose-200'
+                                                ? 'bg-rose-50/70 dark:bg-rose-500/15 border-rose-200 dark:border-rose-400/30'
                                                 : ev.adminResponseNote || serviceFeedbacks.length > 0
-                                                ? 'bg-indigo-50/70 border-indigo-200'
-                                                : 'bg-slate-50 border-slate-200/80'
+                                                ? 'bg-indigo-50/70 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30'
+                                                : 'bg-slate-50 dark:bg-slate-950/65 border-slate-200/80 dark:border-white/10'
                                             }`}
                                           >
-                                            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                                            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
                                               <MessageSquare
                                                 className={`w-3.5 h-3.5 shrink-0 ${
-                                                  isRejected ? 'text-rose-600' : 'text-indigo-600'
+                                                  isRejected
+                                                    ? 'text-rose-600 dark:text-rose-400'
+                                                    : 'text-indigo-600 dark:text-indigo-400'
                                                 }`}
                                               />
                                               <span>Phản hồi từ Ban quản trị</span>
                                             </div>
                                             {ev.adminResponseNote ? (
-                                              <p className="text-xs sm:text-sm text-slate-800 leading-relaxed whitespace-pre-line">
+                                              <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-line">
                                                 {ev.adminResponseNote}
                                               </p>
                                             ) : serviceFeedbacks.length > 0 ? (
-                                              <ul className="space-y-1 text-xs text-slate-700">
+                                              <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300">
                                                 {serviceFeedbacks.map((sf) => (
                                                   <li key={sf.id}>
-                                                    <strong className="text-slate-900">
+                                                    <strong className="text-slate-900 dark:text-white">
                                                       {sf.serviceName}:
                                                     </strong>{' '}
                                                     {sf.adminNote}
@@ -3062,7 +3104,7 @@ export function UserLayout({
                                                 ))}
                                               </ul>
                                             ) : (
-                                              <p className="text-xs text-slate-500 leading-relaxed">
+                                              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                                                 Yêu cầu của bạn đã được lưu trên Cloud Firestore.
                                                 Ban quản trị sẽ cập nhật ghi chú điều phối và phản
                                                 hồi chi tiết tại đây.
@@ -3071,17 +3113,17 @@ export function UserLayout({
                                           </div>
 
                                           {/* User Edit / Cancel Controls (Unlocked only while pending_review) */}
-                                          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+                                          <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center justify-between gap-2.5">
                                             {ev.planningStatus === 'pending_review' ? (
                                               <>
-                                                <span className="text-xs text-slate-500">
+                                                <span className="text-xs text-slate-500 dark:text-slate-400">
                                                   Bạn có thể chỉnh sửa hoặc hủy yêu cầu khi Ban quản trị chưa duyệt.
                                                 </span>
                                                 <div className="flex flex-wrap items-center gap-2">
                                                   <button
                                                     type="button"
                                                     onClick={() => openEditRequestForm(ev)}
-                                                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-full cursor-pointer transition-colors"
+                                                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer transition-colors"
                                                   >
                                                     <Edit3 className="w-3.5 h-3.5" />
                                                     <span>Chỉnh sửa yêu cầu</span>
@@ -3090,7 +3132,7 @@ export function UserLayout({
                                                     type="button"
                                                     disabled={cancellingRequestId === ev.id}
                                                     onClick={() => setConfirmCancelRequest(ev)}
-                                                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-full cursor-pointer transition-colors disabled:opacity-60"
+                                                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 rounded-full cursor-pointer transition-colors disabled:opacity-60"
                                                   >
                                                     <Trash2 className="w-3.5 h-3.5" />
                                                     <span>Hủy yêu cầu</span>
@@ -3098,8 +3140,8 @@ export function UserLayout({
                                                 </div>
                                               </>
                                             ) : (
-                                              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
-                                                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                                                <Lock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
                                                 <span>
                                                   Yêu cầu đã được Ban quản trị tiếp nhận xử lý — khóa chỉnh sửa &amp; hủy trực tiếp.
                                                 </span>
@@ -3139,26 +3181,30 @@ export function UserLayout({
         isOpen={Boolean(feedbackReg)}
         onClose={() => setFeedbackReg(null)}
         maxWidthClassName="max-w-md"
-        backdropClassName="bg-slate-900/50 backdrop-blur-xs p-4"
-        panelClassName="bg-white border border-slate-200 rounded-2xl w-full p-6 space-y-4 shadow-xl"
+        backdropClassName="bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-xs p-4"
+        panelClassName="bg-white dark:bg-slate-900/95 dark:backdrop-blur-2xl border border-slate-200 dark:border-white/15 rounded-2xl w-full p-6 space-y-4 shadow-xl"
       >
         {activeFeedbackReg && (
           <>
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">Đánh giá sự kiện</h2>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Đánh giá sự kiện
+              </h2>
               <button
                 type="button"
                 onClick={() => setFeedbackReg(null)}
-                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+                className="p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10 rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-slate-500">{activeFeedbackReg.eventTitle}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {activeFeedbackReg.eventTitle}
+            </p>
 
             <form onSubmit={handleSubmitTicketFeedback} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-2">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
                   Mức độ hài lòng
                 </label>
                 <div className="flex items-center gap-2">
@@ -3173,7 +3219,7 @@ export function UserLayout({
                         className={`w-6 h-6 ${
                           star <= ratingValue
                             ? 'text-amber-500 fill-amber-400'
-                            : 'text-slate-300'
+                            : 'text-slate-300 dark:text-slate-600'
                         }`}
                       />
                     </button>
@@ -3182,7 +3228,7 @@ export function UserLayout({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Nhận xét của bạn
                 </label>
                 <textarea
@@ -3191,7 +3237,7 @@ export function UserLayout({
                   value={ratingComment}
                   onChange={(e) => setRatingComment(e.target.value)}
                   placeholder="Chia sẻ cảm nhận về nội dung, diễn giả và công tác tổ chức..."
-                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+                  className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
                 />
               </div>
 
@@ -3199,14 +3245,14 @@ export function UserLayout({
                 <button
                   type="button"
                   onClick={() => setFeedbackReg(null)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-full cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer"
                 >
                   Đóng
                 </button>
                 <button
                   type="submit"
                   disabled={sendingFeedback}
-                  className="ef-btn-tactile inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-full cursor-pointer disabled:opacity-60"
+                  className="ef-btn-tactile inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer disabled:opacity-60"
                 >
                   {sendingFeedback && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>{sendingFeedback ? 'Đang gửi...' : 'Gửi đánh giá'}</span>

@@ -77,11 +77,11 @@ export function EventGallerySection({
   return (
     <section>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-          <Images className="w-4 h-4 text-indigo-600 shrink-0" />
+        <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+          <Images className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
           <span>Hình ảnh địa điểm &amp; chuẩn bị</span>
         </h2>
-        <span className="text-xs font-medium text-slate-500 tabular-nums">
+        <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
           {images.length} ảnh · Nhấn để phóng to
         </span>
       </div>
@@ -92,7 +92,7 @@ export function EventGallerySection({
             key={img.id || `${img.url}-${idx}`}
             type="button"
             onClick={() => setActiveIndex(idx)}
-            className="group relative rounded-xl overflow-hidden border border-slate-200/80 bg-slate-100 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            className="group relative rounded-xl overflow-hidden border border-slate-200/80 dark:border-white/15 bg-slate-100 dark:bg-slate-800/80 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
           >
             <div className="aspect-[16/10] w-full overflow-hidden">
               <img
@@ -111,8 +111,8 @@ export function EventGallerySection({
             </div>
 
             {img.caption && (
-              <div className="px-2.5 py-2 bg-white border-t border-slate-100">
-                <p className="text-xs font-medium text-slate-700 truncate">
+              <div className="px-2.5 py-2 bg-white dark:bg-slate-900/90 border-t border-slate-100 dark:border-white/10">
+                <p className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
                   {img.caption}
                 </p>
               </div>

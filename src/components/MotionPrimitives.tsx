@@ -335,8 +335,8 @@ export function AnimatedModal({
   children,
   maxWidthClassName = 'max-w-3xl',
   labelledBy,
-  backdropClassName = 'bg-slate-900/55 backdrop-blur-sm p-3 sm:p-6',
-  panelClassName = 'bg-white border border-slate-200 rounded-2xl w-full max-h-[92vh] overflow-y-auto shadow-2xl',
+  backdropClassName = 'bg-slate-900/55 dark:bg-slate-950/75 backdrop-blur-sm p-3 sm:p-6',
+  panelClassName = 'bg-white border border-slate-200 dark:bg-slate-900/95 dark:border-white/15 dark:text-slate-100 dark:backdrop-blur-xl rounded-2xl w-full max-h-[92vh] overflow-y-auto shadow-2xl',
   closeOnBackdropClick = true,
 }: AnimatedModalProps) {
   const [rendered, setRendered] = useState(isOpen);
@@ -483,7 +483,7 @@ interface AnimatedProgressBarProps {
 export function AnimatedProgressBar({
   percent,
   barClassName,
-  trackClassName = 'w-full h-1.5 bg-slate-100 rounded-full overflow-hidden',
+  trackClassName = 'w-full h-1.5 bg-slate-100 dark:bg-slate-800/90 rounded-full overflow-hidden',
 }: AnimatedProgressBarProps) {
   const clamped = Math.max(0, Math.min(100, percent));
   const targetRatio = clamped / 100;
