@@ -85,6 +85,9 @@ export interface EventGalleryImage {
   caption: string;
 }
 
+export type TicketType = 'free' | 'paid';
+export type PaymentStatus = 'free' | 'paid' | 'pending' | 'refunded';
+
 export interface EventItem {
   id: string;
   title: string;
@@ -97,6 +100,10 @@ export interface EventItem {
   maxSlots: number;
   registeredCount: number;
   checkedInCount?: number;
+  ticketType?: TicketType;
+  ticketPrice?: number;
+  platformFeePercent?: number;
+  platformFeeAmount?: number;
   status: EventStatus;
   planningStatus: PlanningStatus;
   isPublic: boolean;
@@ -137,6 +144,14 @@ export interface RegistrationItem {
   guestPhone: string;
   note: string;
   ticketCode: string;
+  ticketQuantity?: number;
+  ticketType?: TicketType;
+  unitPrice?: number;
+  totalAmount?: number;
+  paymentStatus?: PaymentStatus;
+  paymentMethod?: string;
+  transactionRef?: string;
+  paidAt?: string | null;
   status: RegistrationStatus;
   registeredAt: string;
   checkedInAt?: string | null;
@@ -173,6 +188,10 @@ export interface EventFormInput {
   startTime: string;
   endTime: string;
   maxSlots: number;
+  ticketType?: TicketType;
+  ticketPrice?: number;
+  platformFeePercent?: number;
+  platformFeeAmount?: number;
   status: EventStatus;
   planningStatus?: PlanningStatus;
   isPublic?: boolean;
@@ -201,6 +220,10 @@ export interface OrganizerEventRequestInput {
   endTime: string;
   location: string;
   maxSlots: number;
+  ticketType?: TicketType;
+  ticketPrice?: number;
+  platformFeePercent?: number;
+  platformFeeAmount?: number;
   description: string;
   bannerUrl: string;
   galleryImages?: EventGalleryImage[];
@@ -220,6 +243,10 @@ export interface RegistrationInput {
   guestEmail: string;
   guestPhone: string;
   note: string;
+  ticketQuantity?: number;
+  paymentConfirmed?: boolean;
+  paymentMethod?: string;
+  transactionRef?: string;
 }
 
 export type PublicPage = 'discover' | 'services' | 'contact' | 'tickets' | 'event_detail';

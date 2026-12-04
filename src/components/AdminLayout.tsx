@@ -77,6 +77,7 @@ import { EventGallerySection } from './EventGalleryLightbox';
 import { EventGalleryPicker } from './EventGalleryPicker';
 import { EventImagePicker } from './EventImagePicker';
 import { ThemeControls } from './ThemeControls';
+import { TicketPricingConfigPanel } from './TicketPricingConfigPanel';
 import {
   AnimatedModal,
   AnimatedNumber,
@@ -88,9 +89,11 @@ import {
   useTabDirection,
 } from './MotionPrimitives';
 import {
+  calculateTicketFeeBreakdown,
   EVENT_CATEGORIES,
   EVENT_STATUS_META,
   exportRegistrationsToCSV,
+  formatCurrencyVND,
   formatDateTimeVN,
   formatShortDateVN,
   getEventCategoryMeta,
@@ -98,11 +101,14 @@ import {
   getUserStatusMeta,
   GUEST_RSVP_META,
   GUEST_TYPE_OPTIONS,
+  isEventPaid,
   matchesEventCategoryFilter,
   normalizeEventCategory,
   normalizeUserRole,
   normalizeUserStatus,
+  PAYMENT_STATUS_META,
   PLANNING_STATUS_META,
+  PLATFORM_SERVICE_FEE_PERCENT,
   REGISTRATION_STATUS_META,
   SERVICE_STATUS_META,
   STANDARD_EVENT_CATEGORIES,
@@ -123,11 +129,13 @@ import type {
   EventStatus,
   GuestCategory,
   GuestRsvpStatus,
+  PaymentStatus,
   PlanningStatus,
   PublicContactInfo,
   RegistrationItem,
   RegistrationStatus,
   ServiceRequestStatus,
+  TicketType,
   UserAccountStatus,
 } from '../types';
 
@@ -183,6 +191,10 @@ function createEmptyForm(): EventFormInput {
     startTime: '',
     endTime: '',
     maxSlots: 120,
+    ticketType: 'free',
+    ticketPrice: 0,
+    platformFeePercent: 0,
+    platformFeeAmount: 0,
     status: 'ongoing',
     planningStatus: 'confirmed',
     isPublic: true,
@@ -598,6 +610,10 @@ export function AdminLayout({
       startTime: toDatetimeLocalValue(ev.startTime),
       endTime: toDatetimeLocalValue(ev.endTime),
       maxSlots: ev.maxSlots,
+      ticketType: isEventPaid(ev) ? 'paid' : 'free',
+      ticketPrice: isEventPaid(ev) ? Math.round(Number(ev.ticketPrice || 0)) : 0,
+      platformFeePercent: ev.platformFeePercent ?? 0,
+      platformFeeAmount: ev.platformFeeAmount ?? 0,
       status: ev.status,
       planningStatus: ev.planningStatus || 'confirmed',
       isPublic: ev.isPublic,
@@ -630,6 +646,14 @@ export function AdminLayout({
       return;
     }
 
+    const ticketType: TicketType = formState.ticketType === 'paid' ? 'paid' : 'free';
+    const rawPrice = Number(formState.ticketPrice || 0);
+    if (ticketType === 'paid' && (!Number.isFinite(rawPrice) || rawPrice < 1000)) {
+      onNotify('Vui lòng nhập giá vé tối thiểu 1.000đ cho sự kiện có phí.', 'error');
+      return;
+    }
+    const pricing = calculateTicketFeeBreakdown(ticketType, rawPrice, formState.maxSlots);
+
     const resolvedCategory =
       formState.category === 'Khác'
         ? customCategory.trim()
@@ -637,6 +661,10 @@ export function AdminLayout({
 
     const payload: EventFormInput = {
       ...formState,
+      ticketType,
+      ticketPrice: ticketType === 'paid' ? pricing.ticketPrice : 0,
+      platformFeePercent: pricing.feePercent,
+      platformFeeAmount: pricing.feeAmountPerTicket,
       category: resolvedCategory,
       bannerUrl: (formState.bannerUrl || '').trim(),
       galleryImages: formState.galleryImages || [],
@@ -1903,9 +1931,22 @@ export function AdminLayout({
                                 )}
                               </span>
                             </div>
-                            <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
-                              {ev.registeredCount}/{ev.maxSlots} ĐK
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`px-2 py-0.5 text-[11px] font-bold rounded border tabular-nums ${
+                                  isEventPaid(ev)
+                                    ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
+                                    : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {isEventPaid(ev)
+                                  ? `${formatCurrencyVND(ev.ticketPrice, 'paid')}`
+                                  : 'Miễn phí'}
+                              </span>
+                              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                                {ev.registeredCount}/{ev.maxSlots} ĐK
+                              </span>
+                            </div>
                           </div>
 
                           <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
@@ -2076,8 +2117,23 @@ export function AdminLayout({
                                 {ev.invitedGuests.length} khách mời VIP/Đại biểu
                               </div>
                             </td>
-                            <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
-                              {ev.registeredCount}/{ev.maxSlots}
+                            <td className="py-3 px-4 text-right whitespace-nowrap tabular-nums">
+                              <div className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
+                                {ev.registeredCount}/{ev.maxSlots}
+                              </div>
+                              <div
+                                className={`text-[11px] font-semibold mt-0.5 ${
+                                  isEventPaid(ev)
+                                    ? 'text-indigo-700 dark:text-indigo-300'
+                                    : 'text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {isEventPaid(ev)
+                                  ? `${formatCurrencyVND(ev.ticketPrice, 'paid')} (Phí ${
+                                      ev.platformFeePercent ?? PLATFORM_SERVICE_FEE_PERCENT
+                                    }%)`
+                                  : 'Miễn phí'}
+                              </div>
                             </td>
                             <td className="py-3 px-4 whitespace-nowrap">
                               <select
@@ -2977,6 +3033,30 @@ export function AdminLayout({
                                 <div className="text-slate-600 dark:text-slate-400">
                                   {reg.guestEmail} · {reg.guestPhone}
                                 </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-slate-100 dark:bg-white/10 border-slate-200 dark:border-white/15 text-slate-800 dark:text-slate-200 tabular-nums">
+                                    {reg.ticketQuantity || 1} vé
+                                  </span>
+                                  {(() => {
+                                    const payStatus: PaymentStatus =
+                                      reg.paymentStatus ||
+                                      (Number(reg.totalAmount ?? 0) > 0 ? 'paid' : 'free');
+                                    const payMeta =
+                                      PAYMENT_STATUS_META[payStatus] || PAYMENT_STATUS_META.free;
+                                    return (
+                                      <span
+                                        className={`px-2 py-0.5 text-[11px] font-semibold rounded border tabular-nums ${payMeta.bgClass} ${payMeta.textClass}`}
+                                      >
+                                        {Number(reg.totalAmount ?? 0) > 0
+                                          ? `${payMeta.label} · ${formatCurrencyVND(
+                                              reg.totalAmount,
+                                              'paid'
+                                            )}`
+                                          : payMeta.label}
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
                                 {reg.note && (
                                   <div className="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/80 px-2.5 py-1.5 rounded-lg">
                                     {reg.note}
@@ -3043,7 +3123,10 @@ export function AdminLayout({
                               return (
                                 <tr key={reg.id} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
                                   <td className="py-3 px-4 font-mono font-bold text-slate-800 dark:text-indigo-300 whitespace-nowrap">
-                                    {reg.ticketCode}
+                                    <div>{reg.ticketCode}</div>
+                                    <div className="mt-0.5 font-sans text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                                      {reg.ticketQuantity || 1} vé
+                                    </div>
                                   </td>
                                   <td className="py-3 px-4">
                                     <div className="font-semibold text-slate-900 dark:text-white">
@@ -3054,7 +3137,30 @@ export function AdminLayout({
                                     </div>
                                   </td>
                                   <td className="py-3 px-4 text-slate-600 dark:text-slate-300 max-w-xs">
-                                    {reg.note || '—'}
+                                    {(() => {
+                                      const payStatus: PaymentStatus =
+                                        reg.paymentStatus ||
+                                        (Number(reg.totalAmount ?? 0) > 0 ? 'paid' : 'free');
+                                      const payMeta =
+                                        PAYMENT_STATUS_META[payStatus] || PAYMENT_STATUS_META.free;
+                                      return (
+                                        <span
+                                          className={`inline-block px-2 py-0.5 text-[11px] font-semibold rounded border tabular-nums ${payMeta.bgClass} ${payMeta.textClass}`}
+                                        >
+                                          {Number(reg.totalAmount ?? 0) > 0
+                                            ? `${payMeta.label} · ${formatCurrencyVND(
+                                                reg.totalAmount,
+                                                'paid'
+                                              )}`
+                                            : payMeta.label}
+                                        </span>
+                                      );
+                                    })()}
+                                    {reg.note && (
+                                      <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                        {reg.note}
+                                      </div>
+                                    )}
                                   </td>
                                   <td className="py-3 px-4 whitespace-nowrap">
                                     <div className={`font-semibold ${statusMeta.textClass}`}>
@@ -3258,6 +3364,30 @@ export function AdminLayout({
                             <div className="text-slate-700 dark:text-slate-200 font-medium line-clamp-1">
                               {reg.eventTitle}
                             </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-slate-100 dark:bg-white/10 border-slate-200 dark:border-white/15 text-slate-800 dark:text-slate-200 tabular-nums">
+                                {reg.ticketQuantity || 1} vé
+                              </span>
+                              {(() => {
+                                const payStatus: PaymentStatus =
+                                  reg.paymentStatus ||
+                                  (Number(reg.totalAmount ?? 0) > 0 ? 'paid' : 'free');
+                                const payMeta =
+                                  PAYMENT_STATUS_META[payStatus] || PAYMENT_STATUS_META.free;
+                                return (
+                                  <span
+                                    className={`px-2 py-0.5 text-[11px] font-semibold rounded border tabular-nums ${payMeta.bgClass} ${payMeta.textClass}`}
+                                  >
+                                    {Number(reg.totalAmount ?? 0) > 0
+                                      ? `${payMeta.label} · ${formatCurrencyVND(
+                                          reg.totalAmount,
+                                          'paid'
+                                        )}`
+                                      : payMeta.label}
+                                  </span>
+                                );
+                              })()}
+                            </div>
                             <div className="text-slate-500 dark:text-slate-400">
                               {reg.guestEmail} · {reg.guestPhone}
                             </div>
@@ -3312,9 +3442,9 @@ export function AdminLayout({
                       <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                          <th className="py-3 px-4">Mã QR</th>
+                          <th className="py-3 px-4">Mã QR / Số vé</th>
                           <th className="py-3 px-4">Người tham gia</th>
-                          <th className="py-3 px-4">Sự kiện đăng ký</th>
+                          <th className="py-3 px-4">Sự kiện &amp; Thanh toán</th>
                           <th className="py-3 px-4">Trạng thái / Check-in</th>
                           <th className="py-3 px-4 text-right">Thao tác</th>
                         </tr>
@@ -3322,10 +3452,17 @@ export function AdminLayout({
                       <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-sm">
                         {filteredRegistrations.map((reg) => {
                           const statusMeta = REGISTRATION_STATUS_META[reg.status];
+                          const payStatus: PaymentStatus =
+                            reg.paymentStatus ||
+                            (Number(reg.totalAmount ?? 0) > 0 ? 'paid' : 'free');
+                          const payMeta = PAYMENT_STATUS_META[payStatus] || PAYMENT_STATUS_META.free;
                           return (
                             <tr key={reg.id} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
                               <td className="py-3 px-4 font-mono text-xs font-bold text-slate-800 dark:text-indigo-300 whitespace-nowrap">
-                                {reg.ticketCode}
+                                <div>{reg.ticketCode}</div>
+                                <div className="mt-0.5 font-sans text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {reg.ticketQuantity || 1} vé
+                                </div>
                               </td>
                               <td className="py-3 px-4">
                                 <div className="font-semibold text-slate-900 dark:text-white">{reg.guestName}</div>
@@ -3337,8 +3474,25 @@ export function AdminLayout({
                                 <div className="text-slate-800 dark:text-slate-200 font-medium max-w-[260px] truncate">
                                   {reg.eventTitle}
                                 </div>
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 text-[11px] font-semibold rounded border tabular-nums ${payMeta.bgClass} ${payMeta.textClass}`}
+                                  >
+                                    {Number(reg.totalAmount ?? 0) > 0
+                                      ? `${payMeta.label} · ${formatCurrencyVND(
+                                          reg.totalAmount,
+                                          'paid'
+                                        )}`
+                                      : payMeta.label}
+                                  </span>
+                                  {reg.transactionRef && (
+                                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                      {reg.transactionRef}
+                                    </span>
+                                  )}
+                                </div>
                                 {reg.note && (
-                                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
+                                  <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
                                     {reg.note}
                                   </div>
                                 )}
@@ -4313,23 +4467,7 @@ export function AdminLayout({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Sức chứa tối đa
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10000}
-                    required
-                    value={formState.maxSlots}
-                    onChange={(e) =>
-                      setFormState((s) => ({ ...s, maxSlots: Number(e.target.value) || 1 }))
-                    }
-                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 tabular-nums"
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Trạng thái mở đăng ký
@@ -4369,6 +4507,22 @@ export function AdminLayout({
                   </select>
                 </div>
               </div>
+
+              <TicketPricingConfigPanel
+                ticketType={formState.ticketType || 'free'}
+                ticketPrice={Number(formState.ticketPrice || 0)}
+                maxSlots={formState.maxSlots}
+                minSlots={1}
+                onChangeTicketType={(nextType) =>
+                  setFormState((s) => ({ ...s, ticketType: nextType }))
+                }
+                onChangeTicketPrice={(nextPrice) =>
+                  setFormState((s) => ({ ...s, ticketPrice: nextPrice }))
+                }
+                onChangeMaxSlots={(nextSlots) =>
+                  setFormState((s) => ({ ...s, maxSlots: nextSlots }))
+                }
+              />
 
               <div className="flex flex-wrap gap-6 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-white/10">
                 <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">

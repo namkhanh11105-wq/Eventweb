@@ -24,7 +24,12 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, isFirebaseConfigured, OperationType } from '../firebase';
-import { DEFAULT_PUBLIC_CONTACT, generateTicketCode } from '../utils/formatters';
+import {
+  DEFAULT_PUBLIC_CONTACT,
+  generatePaymentReference,
+  generateTicketCode,
+  PLATFORM_SERVICE_FEE_PERCENT,
+} from '../utils/formatters';
 import type {
   AppUser,
   AssignableUserRole,
@@ -39,11 +44,13 @@ import type {
   EventStatus,
   FeedbackItem,
   OrganizerEventRequestInput,
+  PaymentStatus,
   PlanningStatus,
   PublicContactInfo,
   RegistrationInput,
   RegistrationItem,
   RegistrationStatus,
+  TicketType,
   UserAccountStatus,
   UserRole,
 } from '../types';
@@ -203,7 +210,72 @@ function assertEventMediaSizeSafe(bannerUrl: string, galleryImages: EventGallery
   }
 }
 
+function normalizeEventPricing(raw: Record<string, unknown>): {
+  ticketType: TicketType;
+  ticketPrice: number;
+  platformFeePercent: number;
+  platformFeeAmount: number;
+} {
+  const rawPrice = Number(raw.ticketPrice ?? 0);
+  const isPaid = raw.ticketType === 'paid' && Number.isFinite(rawPrice) && rawPrice > 0;
+  if (!isPaid) {
+    return {
+      ticketType: 'free',
+      ticketPrice: 0,
+      platformFeePercent: 0,
+      platformFeeAmount: 0,
+    };
+  }
+  const ticketPrice = Math.round(rawPrice);
+  const rawPercent = Number(raw.platformFeePercent ?? PLATFORM_SERVICE_FEE_PERCENT);
+  const platformFeePercent =
+    Number.isFinite(rawPercent) && rawPercent >= 0 ? rawPercent : PLATFORM_SERVICE_FEE_PERCENT;
+  const rawFeeAmount = Number(raw.platformFeeAmount);
+  const platformFeeAmount =
+    Number.isFinite(rawFeeAmount) && rawFeeAmount >= 0
+      ? Math.round(rawFeeAmount)
+      : Math.round((ticketPrice * platformFeePercent) / 100);
+  return {
+    ticketType: 'paid',
+    ticketPrice,
+    platformFeePercent,
+    platformFeeAmount,
+  };
+}
+
+function resolveStrictEventPricing(
+  ticketTypeInput?: TicketType,
+  ticketPriceInput?: number
+): {
+  ticketType: TicketType;
+  ticketPrice: number;
+  platformFeePercent: number;
+  platformFeeAmount: number;
+} {
+  if (ticketTypeInput !== 'paid') {
+    return {
+      ticketType: 'free',
+      ticketPrice: 0,
+      platformFeePercent: 0,
+      platformFeeAmount: 0,
+    };
+  }
+  const parsedPrice = Math.round(Number(ticketPriceInput) || 0);
+  if (!Number.isFinite(parsedPrice) || parsedPrice < 1000) {
+    throw new Error('Giá vé sự kiện có phí cần tối thiểu 1.000đ.');
+  }
+  const platformFeePercent = PLATFORM_SERVICE_FEE_PERCENT;
+  const platformFeeAmount = Math.round((parsedPrice * platformFeePercent) / 100);
+  return {
+    ticketType: 'paid',
+    ticketPrice: parsedPrice,
+    platformFeePercent,
+    platformFeeAmount,
+  };
+}
+
 function normalizeEventDoc(id: string, raw: Record<string, unknown>): EventItem {
+  const pricing = normalizeEventPricing(raw);
   return {
     id,
     title: String(raw.title ?? ''),
@@ -218,6 +290,10 @@ function normalizeEventDoc(id: string, raw: Record<string, unknown>): EventItem 
     maxSlots: Number(raw.maxSlots ?? 50),
     registeredCount: Number(raw.registeredCount ?? 0),
     checkedInCount: Number(raw.checkedInCount ?? 0),
+    ticketType: pricing.ticketType,
+    ticketPrice: pricing.ticketPrice,
+    platformFeePercent: pricing.platformFeePercent,
+    platformFeeAmount: pricing.platformFeeAmount,
     status: (raw.status as EventStatus) || 'upcoming',
     planningStatus: (raw.planningStatus as PlanningStatus) || 'confirmed',
     isPublic: raw.isPublic !== false,
@@ -246,6 +322,20 @@ function normalizeEventDoc(id: string, raw: Record<string, unknown>): EventItem 
 }
 
 function normalizeRegistrationDoc(id: string, raw: Record<string, unknown>): RegistrationItem {
+  const rawQty = Number(raw.ticketQuantity ?? 1);
+  const ticketQuantity = Number.isFinite(rawQty) && rawQty >= 1 ? Math.round(rawQty) : 1;
+  const rawUnitPrice = Number(raw.unitPrice ?? 0);
+  const unitPrice = Number.isFinite(rawUnitPrice) && rawUnitPrice > 0 ? Math.round(rawUnitPrice) : 0;
+  const rawTotalAmount = Number(raw.totalAmount ?? unitPrice * ticketQuantity);
+  const totalAmount =
+    Number.isFinite(rawTotalAmount) && rawTotalAmount > 0 ? Math.round(rawTotalAmount) : 0;
+  const ticketType: TicketType =
+    raw.ticketType === 'paid' || totalAmount > 0 || unitPrice > 0 ? 'paid' : 'free';
+  const status = (raw.status as RegistrationStatus) || 'confirmed';
+  const inferredPaymentStatus: PaymentStatus =
+    (raw.paymentStatus as PaymentStatus) ||
+    (ticketType === 'paid' ? (status === 'cancelled' ? 'refunded' : 'paid') : 'free');
+
   return {
     id,
     eventId: String(raw.eventId ?? ''),
@@ -256,7 +346,15 @@ function normalizeRegistrationDoc(id: string, raw: Record<string, unknown>): Reg
     guestPhone: String(raw.guestPhone ?? ''),
     note: String(raw.note ?? ''),
     ticketCode: String(raw.ticketCode ?? `EF-${id.slice(-6).toUpperCase()}`),
-    status: (raw.status as RegistrationStatus) || 'confirmed',
+    ticketQuantity,
+    ticketType,
+    unitPrice,
+    totalAmount,
+    paymentStatus: inferredPaymentStatus,
+    paymentMethod: raw.paymentMethod ? String(raw.paymentMethod) : ticketType === 'paid' ? 'Chuyển khoản QR' : 'Miễn phí',
+    transactionRef: raw.transactionRef ? String(raw.transactionRef) : '',
+    paidAt: (raw.paidAt as string | null | undefined) ?? null,
+    status,
     registeredAt: String(raw.registeredAt ?? new Date().toISOString()),
     checkedInAt: (raw.checkedInAt as string | null | undefined) ?? null,
   };
@@ -750,7 +848,8 @@ export function subscribeEventRegistrationCounts(
         const eventId = String(data.eventId ?? '');
         if (!eventId) return;
         if (data.status !== 'cancelled') {
-          counts[eventId] = (counts[eventId] ?? 0) + 1;
+          const qty = Math.max(1, Number(data.ticketQuantity ?? 1));
+          counts[eventId] = (counts[eventId] ?? 0) + (Number.isFinite(qty) ? qty : 1);
         }
       });
       callback(counts, true);
@@ -923,6 +1022,7 @@ export async function createEvent(input: EventFormInput): Promise<EventItem> {
   const safeBannerUrl = String(input.bannerUrl ?? '').trim();
   const safeGalleryImages = normalizeGalleryImages(input.galleryImages);
   assertEventMediaSizeSafe(safeBannerUrl, safeGalleryImages);
+  const pricing = resolveStrictEventPricing(input.ticketType, input.ticketPrice);
 
   const eventDoc: EventItem = sanitizeForFirestore({
     id: newId,
@@ -936,6 +1036,10 @@ export async function createEvent(input: EventFormInput): Promise<EventItem> {
     maxSlots: Number.isFinite(parsedMaxSlots) && parsedMaxSlots > 0 ? Math.round(parsedMaxSlots) : 50,
     registeredCount: 0,
     checkedInCount: 0,
+    ticketType: pricing.ticketType,
+    ticketPrice: pricing.ticketPrice,
+    platformFeePercent: pricing.platformFeePercent,
+    platformFeeAmount: pricing.platformFeeAmount,
     status: input.status || 'upcoming',
     planningStatus: input.planningStatus || 'confirmed',
     isPublic: input.isPublic !== false,
@@ -995,6 +1099,7 @@ export async function createOrganizerEventRequest(
   const safeBannerUrl = String(input.bannerUrl ?? '').trim();
   const safeGalleryImages = normalizeGalleryImages(input.galleryImages);
   assertEventMediaSizeSafe(safeBannerUrl, safeGalleryImages);
+  const pricing = resolveStrictEventPricing(input.ticketType, input.ticketPrice);
 
   const eventDoc: EventItem = sanitizeForFirestore({
     id: newId,
@@ -1008,6 +1113,10 @@ export async function createOrganizerEventRequest(
     maxSlots: Number.isFinite(parsedMaxSlots) && parsedMaxSlots > 0 ? Math.round(parsedMaxSlots) : 60,
     registeredCount: 0,
     checkedInCount: 0,
+    ticketType: pricing.ticketType,
+    ticketPrice: pricing.ticketPrice,
+    platformFeePercent: pricing.platformFeePercent,
+    platformFeeAmount: pricing.platformFeeAmount,
     status: 'upcoming',
     planningStatus: 'pending_review',
     isPublic: false,
@@ -1054,6 +1163,7 @@ export async function updatePendingOrganizerEventRequest(
   const safeBannerUrl = String(input.bannerUrl ?? '').trim();
   const safeGalleryImages = normalizeGalleryImages(input.galleryImages);
   assertEventMediaSizeSafe(safeBannerUrl, safeGalleryImages);
+  const pricing = resolveStrictEventPricing(input.ticketType, input.ticketPrice);
 
   try {
     const snap = await getDoc(eventRef);
@@ -1085,6 +1195,10 @@ export async function updatePendingOrganizerEventRequest(
       endTime: toSafeIsoDate(input.endTime, current.endTime || nowIso),
       maxSlots:
         Number.isFinite(parsedMaxSlots) && parsedMaxSlots > 0 ? Math.round(parsedMaxSlots) : 60,
+      ticketType: pricing.ticketType,
+      ticketPrice: pricing.ticketPrice,
+      platformFeePercent: pricing.platformFeePercent,
+      platformFeeAmount: pricing.platformFeeAmount,
       category: String(input.category || 'Hội thảo / Workshop'),
       organizer: String(input.organizerName ?? '').trim() || safeClientName,
       clientName: safeClientName,
@@ -1100,6 +1214,7 @@ export async function updatePendingOrganizerEventRequest(
       (err.message.includes('không tồn tại') ||
         err.message.includes('không có quyền') ||
         err.message.includes('tiếp nhận xử lý') ||
+        err.message.includes('Giá vé') ||
         err.message.includes('dung lượng ảnh'))
     ) {
       throw err;
@@ -1160,6 +1275,10 @@ export async function duplicateEvent(source: EventItem): Promise<EventItem> {
     startTime: source.startTime,
     endTime: source.endTime,
     maxSlots: source.maxSlots,
+    ticketType: source.ticketType || 'free',
+    ticketPrice: source.ticketPrice || 0,
+    platformFeePercent: source.platformFeePercent,
+    platformFeeAmount: source.platformFeeAmount,
     status: 'upcoming',
     planningStatus: 'planning',
     isPublic: false,
@@ -1192,6 +1311,10 @@ export async function updateEvent(id: string, input: Partial<EventFormInput>): P
       safeGallery ?? []
     );
   }
+  const hasPricingUpdate = input.ticketType !== undefined || input.ticketPrice !== undefined;
+  const pricing = hasPricingUpdate
+    ? resolveStrictEventPricing(input.ticketType, input.ticketPrice)
+    : null;
 
   const updates = sanitizeForFirestore<Record<string, unknown>>({
     ...(input.title !== undefined ? { title: input.title.trim() } : {}),
@@ -1202,6 +1325,14 @@ export async function updateEvent(id: string, input: Partial<EventFormInput>): P
     ...(input.startTime !== undefined ? { startTime: toSafeIsoDate(input.startTime) } : {}),
     ...(input.endTime !== undefined ? { endTime: toSafeIsoDate(input.endTime) } : {}),
     ...(input.maxSlots !== undefined ? { maxSlots: Number(input.maxSlots) || 50 } : {}),
+    ...(pricing
+      ? {
+          ticketType: pricing.ticketType,
+          ticketPrice: pricing.ticketPrice,
+          platformFeePercent: pricing.platformFeePercent,
+          platformFeeAmount: pricing.platformFeeAmount,
+        }
+      : {}),
     ...(input.status !== undefined ? { status: input.status } : {}),
     ...(input.planningStatus !== undefined ? { planningStatus: input.planningStatus } : {}),
     ...(input.isPublic !== undefined ? { isPublic: input.isPublic } : {}),
@@ -1308,20 +1439,14 @@ export async function createRegistration(input: RegistrationInput): Promise<Regi
   const { db: firestore } = requireFirebase();
   const newId = `reg-${Date.now()}`;
   const ticketCode = generateTicketCode();
-  const regDoc: RegistrationItem = sanitizeForFirestore({
-    id: newId,
-    eventId: String(input.eventId ?? '').trim(),
-    eventTitle: String(input.eventTitle ?? '').trim(),
-    userId: String(input.userId ?? '').trim(),
-    guestName: String(input.guestName ?? '').trim(),
-    guestEmail: String(input.guestEmail ?? '').trim(),
-    guestPhone: String(input.guestPhone ?? '').trim(),
-    note: String(input.note ?? '').trim(),
-    ticketCode,
-    status: 'confirmed',
-    registeredAt: new Date().toISOString(),
-    checkedInAt: null,
-  });
+  const nowIso = new Date().toISOString();
+  const requestedQty = Number(input.ticketQuantity ?? 1);
+  const safeQuantity =
+    Number.isFinite(requestedQty) && requestedQty >= 1
+      ? Math.min(10, Math.round(requestedQty))
+      : 1;
+
+  let createdRegDoc: RegistrationItem | null = null;
 
   try {
     const dupSnap = await getDocs(
@@ -1343,32 +1468,85 @@ export async function createRegistration(input: RegistrationInput): Promise<Regi
       if (!eventSnap.exists()) {
         throw new Error('Sự kiện không tồn tại hoặc đã bị xóa.');
       }
-      const evData = eventSnap.data() as EventItem;
-      if (
-        evData.status === 'cancelled' ||
-        evData.status === 'completed' ||
-        evData.status === 'paused'
-      ) {
+      const evData = eventSnap.data() as Record<string, unknown>;
+      const status = evData.status as EventStatus;
+      if (status === 'cancelled' || status === 'completed' || status === 'paused') {
         throw new Error('Sự kiện này hiện đang tạm đóng hoặc đã kết thúc đăng ký.');
       }
-      if ((evData.registeredCount || 0) >= (evData.maxSlots || 0)) {
+
+      const currentRegistered = Number(evData.registeredCount || 0);
+      const maxSlots = Number(evData.maxSlots || 0);
+      if (currentRegistered >= maxSlots) {
         throw new Error('Rất tiếc, sự kiện đã hết chỗ trống.');
       }
+      if (currentRegistered + safeQuantity > maxSlots) {
+        const avail = Math.max(0, maxSlots - currentRegistered);
+        throw new Error(
+          `Số vé còn lại không đủ (${avail} vé). Vui lòng giảm số lượng vé cần đặt.`
+        );
+      }
 
+      const pricing = normalizeEventPricing(evData);
+      const isPaid = pricing.ticketType === 'paid' && pricing.ticketPrice > 0;
+      if (isPaid && !input.paymentConfirmed) {
+        throw new Error(
+          'Sự kiện có phí yêu cầu hoàn tất xác nhận thanh toán trước khi phát hành vé QR.'
+        );
+      }
+
+      const unitPrice = isPaid ? pricing.ticketPrice : 0;
+      const totalAmount = unitPrice * safeQuantity;
+      const paymentStatus: PaymentStatus = isPaid ? 'paid' : 'free';
+      const paymentMethod = isPaid
+        ? String(input.paymentMethod ?? '').trim() || 'Chuyển khoản QR (VietQR)'
+        : 'Miễn phí';
+      const transactionRef = isPaid
+        ? String(input.transactionRef ?? '').trim() || generatePaymentReference()
+        : '';
+
+      const regDoc: RegistrationItem = sanitizeForFirestore({
+        id: newId,
+        eventId: String(input.eventId ?? '').trim(),
+        eventTitle: String(input.eventTitle || evData.title || '').trim(),
+        userId: String(input.userId ?? '').trim(),
+        guestName: String(input.guestName ?? '').trim(),
+        guestEmail: String(input.guestEmail ?? '').trim(),
+        guestPhone: String(input.guestPhone ?? '').trim(),
+        note: String(input.note ?? '').trim(),
+        ticketCode,
+        ticketQuantity: safeQuantity,
+        ticketType: pricing.ticketType,
+        unitPrice,
+        totalAmount,
+        paymentStatus,
+        paymentMethod,
+        transactionRef,
+        paidAt: isPaid ? nowIso : null,
+        status: 'confirmed',
+        registeredAt: nowIso,
+        checkedInAt: null,
+      });
+
+      createdRegDoc = regDoc;
       transaction.update(eventRef, {
-        registeredCount: (evData.registeredCount || 0) + 1,
+        registeredCount: currentRegistered + safeQuantity,
       });
       transaction.set(doc(firestore, 'registrations', newId), regDoc);
     });
 
-    return regDoc;
+    if (!createdRegDoc) {
+      throw new Error('Không thể khởi tạo dữ liệu vé đăng ký.');
+    }
+    return createdRegDoc;
   } catch (err) {
     if (
       err instanceof Error &&
       (err.message.includes('đã đăng ký') ||
         err.message.includes('hết chỗ') ||
+        err.message.includes('Số vé còn lại') ||
         err.message.includes('tạm đóng') ||
-        err.message.includes('không tồn tại'))
+        err.message.includes('không tồn tại') ||
+        err.message.includes('thanh toán'))
     ) {
       throw err;
     }
@@ -1382,9 +1560,10 @@ export async function updateRegistrationStatus(
   nextStatus: RegistrationStatus
 ): Promise<void> {
   const { db: firestore } = requireFirebase();
+  const ticketQty = Math.max(1, Number(registration.ticketQuantity ?? 1));
   const wasActive = registration.status !== 'cancelled';
   const willBeActive = nextStatus !== 'cancelled';
-  const regDelta = wasActive === willBeActive ? 0 : willBeActive ? 1 : -1;
+  const regDelta = wasActive === willBeActive ? 0 : willBeActive ? ticketQty : -ticketQty;
 
   const wasAttended = registration.status === 'attended';
   const willBeAttended = nextStatus === 'attended';
@@ -1396,6 +1575,14 @@ export async function updateRegistrationStatus(
       : nextStatus === 'cancelled'
       ? null
       : registration.checkedInAt ?? null;
+
+  const isPaidOrder =
+    registration.ticketType === 'paid' || Number(registration.totalAmount ?? 0) > 0;
+  const nextPaymentStatus: PaymentStatus | undefined = isPaidOrder
+    ? nextStatus === 'cancelled'
+      ? 'refunded'
+      : 'paid'
+    : registration.paymentStatus;
 
   try {
     await runTransaction(firestore, async (transaction) => {
@@ -1421,6 +1608,7 @@ export async function updateRegistrationStatus(
         sanitizeForFirestore({
           status: nextStatus,
           checkedInAt,
+          ...(nextPaymentStatus ? { paymentStatus: nextPaymentStatus } : {}),
         })
       );
 

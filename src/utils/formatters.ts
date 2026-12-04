@@ -4,11 +4,13 @@ import type {
   EventStatus,
   GuestCategory,
   GuestRsvpStatus,
+  PaymentStatus,
   PlanningStatus,
   PublicContactInfo,
   RegistrationItem,
   RegistrationStatus,
   ServiceRequestStatus,
+  TicketType,
   UserAccountStatus,
   UserRole,
 } from '../types';
@@ -855,6 +857,102 @@ export function getUserStatusMeta(status?: UserAccountStatus | string | null) {
   return USER_STATUS_META[normalizeUserStatus(status)];
 }
 
+export const PLATFORM_SERVICE_FEE_PERCENT = 5;
+
+export interface TicketFeeBreakdown {
+  ticketType: TicketType;
+  ticketPrice: number;
+  feePercent: number;
+  feeAmountPerTicket: number;
+  organizerNetPerTicket: number;
+  maxGrossRevenue: number;
+  maxNetRevenue: number;
+}
+
+export function formatCurrencyVND(
+  amount?: number | null,
+  ticketType?: TicketType
+): string {
+  if (ticketType === 'free' || !amount || !Number.isFinite(amount) || amount <= 0) {
+    return 'Miễn phí';
+  }
+  return `${new Intl.NumberFormat('vi-VN').format(Math.round(amount))}đ`;
+}
+
+export function formatNumberVN(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  return new Intl.NumberFormat('vi-VN').format(Math.round(value));
+}
+
+export function calculateTicketFeeBreakdown(
+  ticketType: TicketType = 'free',
+  ticketPrice = 0,
+  maxSlots = 1
+): TicketFeeBreakdown {
+  const safePrice = ticketType === 'paid' && Number.isFinite(ticketPrice) ? Math.max(0, Math.round(ticketPrice)) : 0;
+  if (ticketType !== 'paid' || safePrice <= 0) {
+    return {
+      ticketType: ticketType === 'paid' ? 'paid' : 'free',
+      ticketPrice: safePrice,
+      feePercent: ticketType === 'paid' ? PLATFORM_SERVICE_FEE_PERCENT : 0,
+      feeAmountPerTicket: 0,
+      organizerNetPerTicket: 0,
+      maxGrossRevenue: 0,
+      maxNetRevenue: 0,
+    };
+  }
+  const feePercent = PLATFORM_SERVICE_FEE_PERCENT;
+  const feeAmountPerTicket = Math.round((safePrice * feePercent) / 100);
+  const organizerNetPerTicket = Math.max(0, safePrice - feeAmountPerTicket);
+  const safeSlots = Math.max(0, Math.round(Number.isFinite(maxSlots) ? maxSlots : 0));
+  return {
+    ticketType: 'paid',
+    ticketPrice: safePrice,
+    feePercent,
+    feeAmountPerTicket,
+    organizerNetPerTicket,
+    maxGrossRevenue: safePrice * safeSlots,
+    maxNetRevenue: organizerNetPerTicket * safeSlots,
+  };
+}
+
+export function isEventPaid(event: { ticketType?: TicketType; ticketPrice?: number }): boolean {
+  return event.ticketType === 'paid' && Number(event.ticketPrice ?? 0) > 0;
+}
+
+export function generatePaymentReference(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const seg = (len: number) =>
+    Array.from({ length: len }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  return `EFPAY-${seg(6)}`;
+}
+
+export const PAYMENT_STATUS_META: Record<
+  PaymentStatus,
+  { label: string; textClass: string; bgClass: string }
+> = {
+  free: {
+    label: 'Miễn phí',
+    textClass: 'text-emerald-700 dark:text-emerald-300',
+    bgClass: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-500/15 dark:border-emerald-400/30',
+  },
+  paid: {
+    label: 'Đã thanh toán',
+    textClass: 'text-indigo-700 dark:text-indigo-300',
+    bgClass: 'bg-indigo-50 border-indigo-200 dark:bg-indigo-500/15 dark:border-indigo-400/30',
+  },
+  pending: {
+    label: 'Chờ thanh toán',
+    textClass: 'text-amber-700 dark:text-amber-300',
+    bgClass: 'bg-amber-50 border-amber-200 dark:bg-amber-500/15 dark:border-amber-400/30',
+  },
+  refunded: {
+    label: 'Đã hủy / Hoàn tiền',
+    textClass: 'text-slate-600 dark:text-slate-300',
+    bgClass: 'bg-slate-100 border-slate-200 dark:bg-slate-700/40 dark:border-slate-600/60',
+  },
+};
+
 export function exportRegistrationsToCSV(
   registrations: RegistrationItem[],
   filename = 'danh-sach-nguoi-tham-gia.csv'
@@ -865,6 +963,11 @@ export function exportRegistrationsToCSV(
     'Họ và tên',
     'Email',
     'Số điện thoại',
+    'Số lượng vé',
+    'Đơn giá vé',
+    'Tổng thanh toán',
+    'Thanh toán',
+    'Mã giao dịch',
     'Trạng thái',
     'Thời gian đăng ký',
     'Thời gian Check-in',
@@ -879,17 +982,29 @@ export function exportRegistrationsToCSV(
     return str;
   };
 
-  const rows = registrations.map((r) => [
-    r.ticketCode || r.id,
-    r.eventTitle,
-    r.guestName,
-    r.guestEmail,
-    r.guestPhone,
-    REGISTRATION_STATUS_META[r.status]?.label || r.status,
-    formatDateTimeVN(r.registeredAt),
-    r.checkedInAt ? formatDateTimeVN(r.checkedInAt) : '',
-    r.note || '',
-  ]);
+  const rows = registrations.map((r) => {
+    const qty = Math.max(1, Number(r.ticketQuantity ?? 1));
+    const unitPrice = Number(r.unitPrice ?? 0);
+    const totalAmount = Number(r.totalAmount ?? unitPrice * qty);
+    const payStatus: PaymentStatus =
+      r.paymentStatus || (totalAmount > 0 ? 'paid' : 'free');
+    return [
+      r.ticketCode || r.id,
+      r.eventTitle,
+      r.guestName,
+      r.guestEmail,
+      r.guestPhone,
+      qty,
+      unitPrice > 0 ? formatCurrencyVND(unitPrice, 'paid') : 'Miễn phí',
+      totalAmount > 0 ? formatCurrencyVND(totalAmount, 'paid') : '0đ',
+      PAYMENT_STATUS_META[payStatus]?.label || payStatus,
+      r.transactionRef || '',
+      REGISTRATION_STATUS_META[r.status]?.label || r.status,
+      formatDateTimeVN(r.registeredAt),
+      r.checkedInAt ? formatDateTimeVN(r.checkedInAt) : '',
+      r.note || '',
+    ];
+  });
 
   const csvContent =
     '\uFEFF' +

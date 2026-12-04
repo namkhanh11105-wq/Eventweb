@@ -52,6 +52,7 @@ import {
   type ServiceSelectionItem,
 } from './EventServiceSelector';
 import { LumaFloatingHero } from './LumaFloatingHero';
+import { TicketPricingConfigPanel } from './TicketPricingConfigPanel';
 import {
   AnimatedModal,
   AnimatedNumber,
@@ -69,16 +70,21 @@ import { ServicesPage } from './ServicesPage';
 import { ThemeControls } from './ThemeControls';
 import type { AppTheme } from './AmbientBackground';
 import {
+  calculateTicketFeeBreakdown,
   ENTERPRISE_PARTNERS,
   EVENT_CATEGORIES,
   EVENT_STATUS_META,
+  formatCurrencyVND,
   formatDateTimeVN,
   formatShortDateVN,
   getEventCategoryMeta,
   getUserRoleMeta,
+  isEventPaid,
   matchesEventCategoryFilter,
   normalizeEventCategory,
+  PAYMENT_STATUS_META,
   PLANNING_STATUS_META,
+  PLATFORM_SERVICE_FEE_PERCENT,
   REGISTRATION_STATUS_META,
   SERVICE_STATUS_META,
   STANDARD_EVENT_CATEGORIES,
@@ -92,10 +98,12 @@ import type {
   EventServiceRequest,
   EventStatus,
   FeedbackItem,
+  PaymentStatus,
   PreselectedServiceBooking,
   PublicContactInfo,
   PublicPage,
   RegistrationItem,
+  TicketType,
 } from '../types';
 
 function defaultRequestStartDatetime(daysAhead: number, hour: number): string {
@@ -232,6 +240,8 @@ export function UserLayout({
   const [reqEndTime, setReqEndTime] = useState(() => defaultRequestStartDatetime(14, 17));
   const [reqLocation, setReqLocation] = useState('');
   const [reqMaxSlots, setReqMaxSlots] = useState(100);
+  const [reqTicketType, setReqTicketType] = useState<TicketType>('free');
+  const [reqTicketPrice, setReqTicketPrice] = useState(0);
   const [reqDescription, setReqDescription] = useState('');
   const [reqBannerUrl, setReqBannerUrl] = useState('');
   const [reqGalleryImages, setReqGalleryImages] = useState<EventGalleryImage[]>([]);
@@ -677,6 +687,8 @@ export function UserLayout({
     setReqEndTime(defaultRequestStartDatetime(14, 17));
     setReqLocation('');
     setReqMaxSlots(100);
+    setReqTicketType('free');
+    setReqTicketPrice(0);
     setReqDescription('');
     setReqBannerUrl('');
     setReqGalleryImages([]);
@@ -733,6 +745,9 @@ export function UserLayout({
     setReqEndTime(toDatetimeLocalValue(ev.endTime));
     setReqLocation(ev.location);
     setReqMaxSlots(ev.maxSlots || 100);
+    const evPaid = isEventPaid(ev);
+    setReqTicketType(evPaid ? 'paid' : 'free');
+    setReqTicketPrice(evPaid ? Math.round(Number(ev.ticketPrice || 0)) : 0);
     setReqDescription(ev.description);
     setReqBannerUrl(ev.bannerUrl || '');
     setReqGalleryImages(
@@ -811,9 +826,20 @@ export function UserLayout({
 
     const safeMaxSlots = Number(reqMaxSlots);
     if (!Number.isFinite(safeMaxSlots) || safeMaxSlots < 10) {
-      failRequestValidation('Quy mô khách dự kiến cần tối thiểu 10 người.');
+      failRequestValidation('Quy mô vé / chỗ tối đa cần tối thiểu 10 người.');
       return;
     }
+
+    if (reqTicketType === 'paid' && (!Number.isFinite(reqTicketPrice) || reqTicketPrice < 1000)) {
+      failRequestValidation('Vui lòng nhập giá vé tối thiểu 1.000đ cho sự kiện có phí.');
+      return;
+    }
+
+    const pricingBreakdown = calculateTicketFeeBreakdown(
+      reqTicketType,
+      reqTicketPrice,
+      Math.round(safeMaxSlots)
+    );
 
     const servicesPayload: EventServiceRequest[] = SYSTEM_SERVICE_CATALOG.filter(
       (s) => reqSelectedServices[s.key]?.enabled
@@ -853,6 +879,10 @@ export function UserLayout({
       endTime: reqEndTime,
       location: reqLocation.trim(),
       maxSlots: Math.round(safeMaxSlots),
+      ticketType: reqTicketType,
+      ticketPrice: reqTicketType === 'paid' ? pricingBreakdown.ticketPrice : 0,
+      platformFeePercent: pricingBreakdown.feePercent,
+      platformFeeAmount: pricingBreakdown.feeAmountPerTicket,
       description: reqDescription.trim(),
       bannerUrl: reqBannerUrl.trim(),
       galleryImages: reqGalleryImages,
@@ -1656,18 +1686,34 @@ export function UserLayout({
                         <div className="lg:col-span-6 p-6 sm:p-8 flex flex-col justify-between gap-5">
                           <div>
                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                              <span
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 font-semibold border rounded-full ${
-                                  getEventCategoryMeta(featuredEvent.category).badgeClass
-                                }`}
-                              >
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span
-                                  className={`w-1.5 h-1.5 rounded-full ${
-                                    getEventCategoryMeta(featuredEvent.category).dotClass
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 font-semibold border rounded-full ${
+                                    getEventCategoryMeta(featuredEvent.category).badgeClass
                                   }`}
-                                />
-                                <span>{featuredEvent.category}</span>
-                              </span>
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      getEventCategoryMeta(featuredEvent.category).dotClass
+                                    }`}
+                                  />
+                                  <span>{featuredEvent.category}</span>
+                                </span>
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 font-bold border rounded-full tabular-nums ${
+                                    isEventPaid(featuredEvent)
+                                      ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
+                                      : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  <Ticket className="w-3 h-3" />
+                                  <span>
+                                    {isEventPaid(featuredEvent)
+                                      ? `${formatCurrencyVND(featuredEvent.ticketPrice, 'paid')}`
+                                      : 'Miễn phí'}
+                                  </span>
+                                </span>
+                              </div>
                               <span
                                 className={`inline-flex items-center px-2.5 py-0.5 rounded-full border font-semibold ${
                                   featuredIsFull
@@ -1731,7 +1777,21 @@ export function UserLayout({
                                 }
                               />
                             </div>
-                            <div className="flex justify-end">
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                                Giá vé:{' '}
+                                <strong
+                                  className={
+                                    isEventPaid(featuredEvent)
+                                      ? 'text-indigo-700 dark:text-indigo-300'
+                                      : 'text-emerald-700 dark:text-emerald-300'
+                                  }
+                                >
+                                  {isEventPaid(featuredEvent)
+                                    ? formatCurrencyVND(featuredEvent.ticketPrice, 'paid')
+                                    : 'Miễn phí'}
+                                </strong>
+                              </span>
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2037,12 +2097,25 @@ export function UserLayout({
                                 </div>
 
                                 <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex items-center justify-between gap-2">
-                                  <span className="text-xs text-slate-500 dark:text-slate-400 truncate inline-flex items-center gap-1">
-                                    {ev.organizer}
-                                    {ev.organizerVerified !== false && (
-                                      <BadgeCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                                    )}
-                                  </span>
+                                  <div className="min-w-0 flex items-center gap-2">
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border shrink-0 tabular-nums ${
+                                        isEventPaid(ev)
+                                          ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
+                                          : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
+                                      }`}
+                                    >
+                                      {isEventPaid(ev)
+                                        ? formatCurrencyVND(ev.ticketPrice, 'paid')
+                                        : 'Miễn phí'}
+                                    </span>
+                                    <span className="text-xs text-slate-500 dark:text-slate-400 truncate inline-flex items-center gap-1">
+                                      {ev.organizer}
+                                      {ev.organizerVerified !== false && (
+                                        <BadgeCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                      )}
+                                    </span>
+                                  </div>
                                   <span className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-full bg-slate-950 dark:bg-white text-white dark:text-slate-950 group-hover:bg-rose-600 dark:group-hover:bg-rose-500 dark:group-hover:text-white whitespace-nowrap shrink-0 transition-colors duration-200">
                                     {myReg
                                       ? 'Xem vé của tôi'
@@ -2307,6 +2380,36 @@ export function UserLayout({
                                               {reg.guestName}
                                             </strong>{' '}
                                             {reg.guestPhone ? `(${reg.guestPhone})` : ''}
+                                          </div>
+                                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                            <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-slate-100 dark:bg-white/10 border-slate-200 dark:border-white/15 text-slate-800 dark:text-slate-200 tabular-nums">
+                                              {reg.ticketQuantity || 1} vé
+                                            </span>
+                                            {(() => {
+                                              const payStatus: PaymentStatus =
+                                                reg.paymentStatus ||
+                                                (Number(reg.totalAmount ?? 0) > 0 ? 'paid' : 'free');
+                                              const payMeta =
+                                                PAYMENT_STATUS_META[payStatus] ||
+                                                PAYMENT_STATUS_META.free;
+                                              return (
+                                                <span
+                                                  className={`px-2 py-0.5 text-[11px] font-semibold rounded border tabular-nums ${payMeta.bgClass} ${payMeta.textClass}`}
+                                                >
+                                                  {Number(reg.totalAmount ?? 0) > 0
+                                                    ? `${payMeta.label} · ${formatCurrencyVND(
+                                                        reg.totalAmount,
+                                                        'paid'
+                                                      )}`
+                                                    : payMeta.label}
+                                                </span>
+                                              );
+                                            })()}
+                                            {reg.transactionRef && (
+                                              <span className="font-mono text-[11px] text-indigo-700 dark:text-indigo-300">
+                                                GD: {reg.transactionRef}
+                                              </span>
+                                            )}
                                           </div>
                                           {linkedEvent && (
                                             <div className="tabular-nums">
@@ -2634,35 +2737,29 @@ export function UserLayout({
                                 </div>
                               </div>
 
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                                <div className="sm:col-span-2">
-                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                                    Địa điểm dự kiến tổ chức
-                                  </label>
-                                  <input
-                                    type="text"
-                                    required
-                                    value={reqLocation}
-                                    onChange={(e) => setReqLocation(e.target.value)}
-                                    placeholder="Tên khách sạn / trung tâm hội nghị hoặc khu vực..."
-                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
-                                  />
-                                </div>
-                                <div>
-                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                                    Quy mô khách dự kiến
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min={10}
-                                    max={10000}
-                                    required
-                                    value={reqMaxSlots}
-                                    onChange={(e) => setReqMaxSlots(Number(e.target.value) || 50)}
-                                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400 tabular-nums"
-                                  />
-                                </div>
+                              <div>
+                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                  Địa điểm dự kiến tổ chức <span className="text-rose-500">*</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={reqLocation}
+                                  onChange={(e) => setReqLocation(e.target.value)}
+                                  placeholder="Tên khách sạn / trung tâm hội nghị hoặc khu vực..."
+                                  className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-900 dark:focus:border-indigo-400"
+                                />
                               </div>
+
+                              <TicketPricingConfigPanel
+                                ticketType={reqTicketType}
+                                ticketPrice={reqTicketPrice}
+                                maxSlots={reqMaxSlots}
+                                minSlots={10}
+                                onChangeTicketType={setReqTicketType}
+                                onChangeTicketPrice={setReqTicketPrice}
+                                onChangeMaxSlots={setReqMaxSlots}
+                              />
 
                               <div>
                                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -2893,10 +2990,21 @@ export function UserLayout({
                                               </h3>
                                             </div>
 
-                                            <div className="text-left sm:text-right text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                                              <div>Quy mô dự kiến: {ev.maxSlots} khách</div>
+                                            <div className="text-left sm:text-right text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0 space-y-0.5">
+                                              <div>Quy mô tối đa: {ev.maxSlots} vé</div>
+                                              <div
+                                                className={`font-semibold ${
+                                                  isEventPaid(ev)
+                                                    ? 'text-indigo-700 dark:text-indigo-300'
+                                                    : 'text-emerald-700 dark:text-emerald-300'
+                                                }`}
+                                              >
+                                                {isEventPaid(ev)
+                                                  ? `Vé: ${formatCurrencyVND(ev.ticketPrice, 'paid')} (Phí ${ev.platformFeePercent ?? PLATFORM_SERVICE_FEE_PERCENT}%)`
+                                                  : 'Vé: Miễn phí (0đ)'}
+                                              </div>
                                               {ev.isPublic && (
-                                                <div className="mt-0.5 font-semibold text-indigo-700 dark:text-indigo-300">
+                                                <div className="font-semibold text-indigo-700 dark:text-indigo-300">
                                                   Đã đăng ký: {getLiveRegisteredCount(ev)}/{ev.maxSlots}
                                                 </div>
                                               )}

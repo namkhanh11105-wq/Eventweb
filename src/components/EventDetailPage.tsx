@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   ArrowLeft,
   BadgeCheck,
@@ -10,17 +11,23 @@ import {
   ChevronDown,
   Clock,
   Copy,
+  CreditCard,
   ExternalLink,
   HelpCircle,
   Loader2,
   MapPin,
   MessageSquare,
+  Minus,
+  Plus,
+  QrCode,
   Share2,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Ticket,
   User,
   Users,
+  Wallet,
 } from 'lucide-react';
 import {
   createRegistration,
@@ -31,6 +38,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { EventBanner } from './EventBanner';
 import { EventGallerySection } from './EventGalleryLightbox';
 import {
+  AnimatedModal,
   AnimatedProgressBar,
   DirectionalTabPanel,
   useSlidingIndicator,
@@ -41,14 +49,20 @@ type EventDetailTab = 'overview' | 'schedule' | 'info';
 const DETAIL_TAB_ORDER: readonly EventDetailTab[] = ['overview', 'schedule', 'info'];
 import {
   EVENT_STATUS_META,
+  formatCurrencyVND,
   formatDateTimeVN,
+  formatNumberVN,
   formatShortDateVN,
+  generatePaymentReference,
+  isEventPaid,
+  PAYMENT_STATUS_META,
   REGISTRATION_STATUS_META,
 } from '../utils/formatters';
 import type {
   AppUser,
   EventItem,
   FeedbackItem,
+  PaymentStatus,
   RegistrationItem,
 } from '../types';
 
@@ -83,7 +97,14 @@ export function EventDetailPage({
   const [guestEmail, setGuestEmail] = useState(currentUser?.email || '');
   const [guestPhone, setGuestPhone] = useState(currentUser?.phone || '');
   const [note, setNote] = useState('');
+  const [ticketQuantity, setTicketQuantity] = useState(1);
   const [submitting, setSubmitting] = useState(false);
+
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<'vietqr' | 'card'>('vietqr');
+  const [paymentRef, setPaymentRef] = useState(() => generatePaymentReference());
+  const [paymentCountdownSec, setPaymentCountdownSec] = useState(900);
+  const [copiedPayRef, setCopiedPayRef] = useState(false);
 
   const lastAutoFillRef = useRef({
     fullName: currentUser?.fullName || '',
@@ -120,7 +141,17 @@ export function EventDetailPage({
   const [detailTab, setDetailTab] = useState<EventDetailTab>('overview');
   useEffect(() => {
     setDetailTab('overview');
+    setTicketQuantity(1);
+    setPaymentModalOpen(false);
   }, [event.id]);
+
+  useEffect(() => {
+    if (!paymentModalOpen) return;
+    const timer = window.setInterval(() => {
+      setPaymentCountdownSec((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [paymentModalOpen]);
   const detailTabDirection = useTabDirection(detailTab, DETAIL_TAB_ORDER);
 
   const eventFeedbacks = useMemo(
@@ -157,6 +188,19 @@ export function EventDetailPage({
     100,
     Math.round((actualRegisteredCount / Math.max(1, event.maxSlots)) * 100)
   );
+  const paidEvent = isEventPaid(event);
+  const unitPrice = paidEvent ? Math.round(Number(event.ticketPrice || 0)) : 0;
+  const maxSelectableQty = Math.max(1, Math.min(10, remaining));
+  const safeQuantity = Math.max(1, Math.min(maxSelectableQty, ticketQuantity));
+  const totalAmount = paidEvent ? unitPrice * safeQuantity : 0;
+  const ticketPriceLabel = paidEvent ? formatCurrencyVND(unitPrice, 'paid') : 'Miễn phí';
+
+  useEffect(() => {
+    if (ticketQuantity > maxSelectableQty) {
+      setTicketQuantity(maxSelectableQty);
+    }
+  }, [ticketQuantity, maxSelectableQty]);
+
   const canBook =
     event.status !== 'cancelled' &&
     event.status !== 'completed' &&
@@ -205,6 +249,23 @@ export function EventDetailPage({
       onNotify('Sự kiện hiện không còn chỗ hoặc đang tạm đóng đăng ký.', 'error');
       return;
     }
+    if (!guestName.trim() || !guestEmail.trim() || !guestPhone.trim()) {
+      onNotify('Vui lòng điền đầy đủ họ tên, email và số điện thoại liên hệ.', 'error');
+      return;
+    }
+    if (safeQuantity > remaining) {
+      onNotify(`Hiện chỉ còn ${remaining} vé trống cho sự kiện này.`, 'error');
+      return;
+    }
+
+    // Paid events require payment confirmation modal before creating registration
+    if (paidEvent) {
+      setPaymentRef(generatePaymentReference());
+      setPaymentCountdownSec(900);
+      setCopiedPayRef(false);
+      setPaymentModalOpen(true);
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -216,6 +277,8 @@ export function EventDetailPage({
         guestEmail,
         guestPhone,
         note,
+        ticketQuantity: 1,
+        paymentConfirmed: false,
       });
       onNotify(`Đăng ký tham gia thành công! Mã xác nhận của bạn: ${reg.ticketCode}.`);
       onViewMyTickets();
@@ -226,6 +289,59 @@ export function EventDetailPage({
       );
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleConfirmPaidCheckout() {
+    if (!currentUser || submitting) return;
+    if (paymentCountdownSec <= 0) {
+      setPaymentRef(generatePaymentReference());
+      setPaymentCountdownSec(900);
+      onNotify('Mã giao dịch cũ đã hết hạn, hệ thống vừa làm mới mã mới cho bạn.', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const methodLabel =
+        paymentMethod === 'vietqr'
+          ? 'Chuyển khoản QR (VietQR)'
+          : 'Thẻ nội địa / Ví điện tử';
+      const reg = await createRegistration({
+        eventId: event.id,
+        eventTitle: event.title,
+        userId: currentUser.uid,
+        guestName,
+        guestEmail,
+        guestPhone,
+        note,
+        ticketQuantity: safeQuantity,
+        paymentConfirmed: true,
+        paymentMethod: methodLabel,
+        transactionRef: paymentRef,
+      });
+      setPaymentModalOpen(false);
+      onNotify(
+        `Thanh toán ${formatCurrencyVND(reg.totalAmount, 'paid')} thành công! Mã vé QR của bạn: ${reg.ticketCode}.`
+      );
+      onViewMyTickets();
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Không thể xác nhận thanh toán.',
+        'error'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCopyPaymentRef() {
+    try {
+      await navigator.clipboard?.writeText(paymentRef);
+      setCopiedPayRef(true);
+      onNotify(`Đã sao chép nội dung chuyển khoản ${paymentRef}.`);
+      window.setTimeout(() => setCopiedPayRef(false), 2000);
+    } catch {
+      onNotify(`Mã chuyển khoản: ${paymentRef}`);
     }
   }
 
@@ -331,6 +447,17 @@ export function EventDetailPage({
               <span className="font-semibold text-white">{event.category}</span>
               <span aria-hidden="true">·</span>
               <span className="font-semibold text-emerald-300">{statusMeta.label}</span>
+              <span aria-hidden="true">·</span>
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-semibold border ${
+                  paidEvent
+                    ? 'bg-indigo-500/30 border-indigo-300/40 text-indigo-100'
+                    : 'bg-emerald-500/30 border-emerald-300/40 text-emerald-100'
+                }`}
+              >
+                <Ticket className="w-3 h-3" />
+                <span>{paidEvent ? `${ticketPriceLabel} / vé` : 'Miễn phí'}</span>
+              </span>
               {avgRating && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -392,12 +519,33 @@ export function EventDetailPage({
               </div>
 
               <div className="flex items-start gap-3 sm:col-span-2 pt-3 border-t border-slate-200/70 dark:border-white/10">
+                <Ticket className="w-4 h-4 text-indigo-600 dark:text-indigo-400 mt-0.5 shrink-0" />
+                <div className="flex flex-wrap items-center justify-between gap-2 flex-1 text-xs">
+                  <div>
+                    <span className="font-medium text-slate-500 dark:text-slate-400">Chi phí tham gia: </span>
+                    <strong
+                      className={`tabular-nums ${
+                        paidEvent
+                          ? 'text-indigo-700 dark:text-indigo-300'
+                          : 'text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {paidEvent ? `${ticketPriceLabel} / vé` : 'Miễn phí (0đ)'}
+                    </strong>
+                  </div>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {paidEvent ? 'Thanh toán trực tuyến trước khi xuất vé QR' : 'Nhận mã QR ngay khi đăng ký'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3 sm:col-span-2 pt-3 border-t border-slate-200/70 dark:border-white/10">
                 <Users className="w-4 h-4 text-indigo-600 dark:text-indigo-400 mt-0.5 shrink-0" />
                 <div className="flex flex-wrap items-center justify-between gap-2 flex-1 text-xs">
                   <div>
                     <span className="font-medium text-slate-500 dark:text-slate-400">Quy mô &amp; chỗ trống thực tế: </span>
                     <strong className="text-slate-900 dark:text-white tabular-nums">
-                      {actualRegisteredCount}/{event.maxSlots} người đã đăng ký
+                      {actualRegisteredCount}/{event.maxSlots} vé đã đăng ký
                     </strong>
                   </div>
                   <span
@@ -405,7 +553,7 @@ export function EventDetailPage({
                       remaining === 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'
                     }`}
                   >
-                    {remaining > 0 ? `Còn ${remaining} chỗ trống` : 'Đã đủ chỗ'}
+                    {remaining > 0 ? `Còn ${remaining} vé trống` : 'Đã đủ chỗ'}
                   </span>
                 </div>
               </div>
@@ -776,19 +924,32 @@ export function EventDetailPage({
 
           {/* Right Sticky Registration Card */}
           <aside className="lg:col-span-5 lg:sticky lg:top-20 bg-slate-50/60 dark:bg-slate-950/65 border border-slate-200/80 dark:border-white/15 rounded-2xl p-4 sm:p-6 space-y-5">
-            <div className="flex items-baseline justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Hình thức tham gia</div>
-                <div className="mt-0.5 text-xl font-bold text-slate-900 dark:text-white">
-                  Đăng ký giữ chỗ trực tuyến
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Hình thức vé
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border ${
+                      paidEvent
+                        ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
+                        : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {paidEvent ? `${ticketPriceLabel} / vé` : 'Miễn phí'}
+                  </span>
+                </div>
+                <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                  {paidEvent ? 'Đặt vé & Thanh toán' : 'Đăng ký giữ chỗ trực tuyến'}
                 </div>
               </div>
-              <div className="text-right">
+              <div className="text-right shrink-0">
                 <div className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 tabular-nums">
-                  Còn {remaining}/{event.maxSlots} chỗ
+                  Còn {remaining}/{event.maxSlots} vé
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {actualRegisteredCount} người đã đăng ký
+                  {actualRegisteredCount} vé đã đặt
                 </div>
               </div>
             </div>
@@ -818,6 +979,41 @@ export function EventDetailPage({
                       {existingRegistration.ticketCode}
                     </strong>
                   </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Số lượng vé:</span>
+                    <strong className="text-slate-900 dark:text-white tabular-nums">
+                      {existingRegistration.ticketQuantity || 1} vé
+                    </strong>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Thanh toán:</span>
+                    {(() => {
+                      const payStatus: PaymentStatus =
+                        existingRegistration.paymentStatus ||
+                        (Number(existingRegistration.totalAmount ?? 0) > 0 ? 'paid' : 'free');
+                      const payMeta = PAYMENT_STATUS_META[payStatus] || PAYMENT_STATUS_META.free;
+                      return (
+                        <span
+                          className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${payMeta.bgClass} ${payMeta.textClass}`}
+                        >
+                          {Number(existingRegistration.totalAmount ?? 0) > 0
+                            ? `${payMeta.label} · ${formatCurrencyVND(
+                                existingRegistration.totalAmount,
+                                'paid'
+                              )}`
+                            : payMeta.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
+                  {existingRegistration.transactionRef && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Mã giao dịch:</span>
+                      <span className="font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                        {existingRegistration.transactionRef}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-500 dark:text-slate-400">Mã đăng ký Firestore:</span>
                     <button
@@ -876,7 +1072,9 @@ export function EventDetailPage({
             ) : !currentUser ? (
               <div className="p-5 rounded-xl bg-white dark:bg-slate-900/75 border border-indigo-200 dark:border-indigo-400/30 space-y-3">
                 <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Đăng nhập để đăng ký tham gia sự kiện
+                  {paidEvent
+                    ? 'Đăng nhập để đặt vé & thanh toán'
+                    : 'Đăng nhập để đăng ký tham gia sự kiện'}
                 </p>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   Bạn cần đăng nhập hoặc tạo tài khoản EventFlow để hệ thống lưu thông tin đăng
@@ -934,6 +1132,61 @@ export function EventDetailPage({
                   </div>
                 </div>
 
+                {paidEvent && (
+                  <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900/85 border border-indigo-200/80 dark:border-indigo-400/25 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          Số lượng vé đặt mua
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          Tối đa {maxSelectableQty} vé / lượt (còn {remaining} vé)
+                        </div>
+                      </div>
+                      <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 rounded-lg p-1">
+                        <button
+                          type="button"
+                          aria-label="Giảm số lượng vé"
+                          disabled={safeQuantity <= 1}
+                          onClick={() => setTicketQuantity((q) => Math.max(1, q - 1))}
+                          className="w-7 h-7 rounded-md bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer disabled:opacity-40"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="w-8 text-center text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                          {safeQuantity}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Tăng số lượng vé"
+                          disabled={safeQuantity >= maxSelectableQty}
+                          onClick={() =>
+                            setTicketQuantity((q) => Math.min(maxSelectableQty, q + 1))
+                          }
+                          className="w-7 h-7 rounded-md bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center justify-center cursor-pointer disabled:opacity-40"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="pt-2.5 border-t border-slate-100 dark:border-white/10 space-y-1 text-xs">
+                      <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 tabular-nums">
+                        <span>
+                          {formatCurrencyVND(unitPrice, 'paid')} × {safeQuantity} vé
+                        </span>
+                        <span>{formatCurrencyVND(totalAmount, 'paid')}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                        <span>Tổng thanh toán</span>
+                        <span className="text-indigo-700 dark:text-indigo-300">
+                          {formatCurrencyVND(totalAmount, 'paid')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Ghi chú / Câu hỏi cho Ban tổ chức
@@ -957,6 +1210,13 @@ export function EventDetailPage({
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>Đang ghi nhận lên Firestore...</span>
                     </>
+                  ) : paidEvent ? (
+                    <>
+                      <Wallet className="w-4 h-4" />
+                      <span>
+                        Tiếp tục thanh toán · {formatCurrencyVND(totalAmount, 'paid')}
+                      </span>
+                    </>
                   ) : (
                     <>
                       <Users className="w-4 h-4" />
@@ -970,12 +1230,226 @@ export function EventDetailPage({
         </div>
       </article>
 
+      {/* Paid Ticket Payment Confirmation Modal */}
+      <AnimatedModal
+        isOpen={paymentModalOpen}
+        onClose={() => {
+          if (!submitting) setPaymentModalOpen(false);
+        }}
+        maxWidthClassName="max-w-lg"
+      >
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden shadow-2xl">
+          <div className="px-5 py-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-3 bg-slate-50/80 dark:bg-slate-950/60">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                <Wallet className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  Thanh toán vé sự kiện
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Xác nhận thanh toán để hệ thống phát hành vé E-Ticket QR
+                </p>
+              </div>
+            </div>
+            <div className="text-right tabular-nums">
+              <div className="text-[10px] uppercase font-semibold text-slate-400 dark:text-slate-500">
+                Hiệu lực phiên
+              </div>
+              <div className="text-xs font-mono font-bold text-amber-600 dark:text-amber-400">
+                {String(Math.floor(paymentCountdownSec / 60)).padStart(2, '0')}:
+                {String(paymentCountdownSec % 60).padStart(2, '0')}
+              </div>
+            </div>
+          </div>
+
+          <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+            {/* Order Summary */}
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/65 border border-slate-200/80 dark:border-white/10 space-y-2 text-xs">
+              <div className="font-bold text-slate-900 dark:text-white line-clamp-1">
+                {event.title}
+              </div>
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                <span>Người nhận vé:</span>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {guestName} ({guestPhone})
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 tabular-nums">
+                <span>Chi tiết vé:</span>
+                <span>
+                  {safeQuantity} vé × {formatCurrencyVND(unitPrice, 'paid')}
+                </span>
+              </div>
+              <div className="pt-2 border-t border-slate-200 dark:border-white/10 flex items-center justify-between">
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  Tổng tiền cần thanh toán
+                </span>
+                <span className="text-lg font-extrabold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                  {formatCurrencyVND(totalAmount, 'paid')}
+                </span>
+              </div>
+            </div>
+
+            {/* Payment Method Switch */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-950/75 border border-slate-200/70 dark:border-white/10">
+              <button
+                type="button"
+                onClick={() => setPaymentMethod('vietqr')}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  paymentMethod === 'vietqr'
+                    ? 'bg-white dark:bg-indigo-600 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Chuyển khoản VietQR</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaymentMethod('card')}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  paymentMethod === 'card'
+                    ? 'bg-white dark:bg-indigo-600 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                <span>Ví / Thẻ nội địa</span>
+              </button>
+            </div>
+
+            {paymentMethod === 'vietqr' ? (
+              <div className="p-4 rounded-xl border border-indigo-200/80 dark:border-indigo-400/25 bg-indigo-50/40 dark:bg-indigo-500/10 flex flex-col sm:flex-row items-center gap-4">
+                <div className="p-2.5 bg-white rounded-xl border border-slate-200 shadow-xs shrink-0">
+                  <QRCodeSVG
+                    value={`EVENTFLOW|PAY|${paymentRef}|${totalAmount}|${event.id}`}
+                    size={128}
+                    level="M"
+                    fgColor="#0F172A"
+                  />
+                </div>
+                <div className="flex-1 w-full space-y-2 text-xs">
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Ngân hàng thụ hưởng
+                    </div>
+                    <div className="font-bold text-slate-900 dark:text-white">
+                      Techcombank · EventFlow Escrow
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Số tài khoản</div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white">
+                        1903 8866 2026
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Số tiền</div>
+                      <div className="font-bold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                        {formatNumberVN(totalAmount)}đ
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Nội dung chuyển khoản
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/15">
+                      <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                        {paymentRef}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopyPaymentRef}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-300 cursor-pointer"
+                      >
+                        {copiedPayRef ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            <span>Đã chép</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Sao chép</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-slate-950/65 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    Cổng thanh toán thẻ / ví điện tử liên kết
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold">
+                    Sẵn sàng
+                  </span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Mã giao dịch đối soát:{' '}
+                  <strong className="font-mono text-indigo-700 dark:text-indigo-300">
+                    {paymentRef}
+                  </strong>
+                  . Bấm nút xác nhận bên dưới để hoàn tất thanh toán{' '}
+                  <strong>{formatCurrencyVND(totalAmount, 'paid')}</strong> và xuất vé QR ngay lập
+                  tức.
+                </p>
+              </div>
+            )}
+
+            <div className="flex items-start gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <span>
+                Hệ thống sẽ kiểm tra số lượng vé còn lại theo thời gian thực trên Cloud Firestore và
+                cấp mã vé E-Ticket QR ngay sau khi bạn xác nhận đã thanh toán.
+              </span>
+            </div>
+          </div>
+
+          <div className="px-5 py-3.5 border-t border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-slate-950/60 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => setPaymentModalOpen(false)}
+              className="min-h-[42px] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-white/10 border border-slate-200 dark:border-white/15 rounded-xl cursor-pointer disabled:opacity-60"
+            >
+              Quay lại chỉnh sửa
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handleConfirmPaidCheckout}
+              className="ef-btn-tactile min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl cursor-pointer disabled:opacity-60"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Đang xác nhận &amp; phát hành vé...</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Tôi đã thanh toán · Nhận vé QR</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </AnimatedModal>
+
       <ConfirmModal
         isOpen={confirmCancelOpen}
         title="Hủy đăng ký tham gia sự kiện?"
         description={
           existingRegistration
-            ? `Bạn chắc chắn muốn hủy vé ${existingRegistration.ticketCode} cho sự kiện "${event.title}" và hoàn trả chỗ trống lên hệ thống?`
+            ? `Bạn chắc chắn muốn hủy vé ${existingRegistration.ticketCode} cho sự kiện "${event.title}" và hoàn trả ${existingRegistration.ticketQuantity || 1} chỗ trống lên hệ thống?`
             : 'Bạn chắc chắn muốn hủy đăng ký tham gia sự kiện này?'
         }
         confirmLabel="Xác nhận hủy vé"
