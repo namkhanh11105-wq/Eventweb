@@ -5,12 +5,14 @@ import {
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
+  BarChart3,
   Bookmark,
   Calendar,
   CalendarDays,
   Check,
   CheckCircle2,
   ClipboardList,
+  Coins,
   Copy,
   Edit3,
   Layers,
@@ -22,19 +24,34 @@ import {
   Menu,
   MessageSquare,
   Plus,
+  QrCode,
   Search,
   Send,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Star,
   Ticket,
   Trash2,
+  TrendingUp,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   cancelPendingOrganizerEventRequest,
   createOrganizerEventRequest,
+  isApprovedOrganizerEvent,
+  isEventOwnedByUser,
   submitFeedback,
   updatePendingOrganizerEventRequest,
   updateRegistrationStatus,
@@ -65,6 +82,10 @@ import {
   useSlidingIndicator,
   useTabDirection,
 } from './MotionPrimitives';
+import {
+  OrganizerEventManagePanel,
+  type OrganizerManageSubTab,
+} from './OrganizerEventManagePanel';
 import { PublicFooter } from './PublicFooter';
 import { ServicesPage } from './ServicesPage';
 import { ThemeControls } from './ThemeControls';
@@ -76,6 +97,8 @@ import {
   EVENT_STATUS_META,
   formatCurrencyVND,
   formatDateTimeVN,
+  formatMoneyVND,
+  formatNumberVN,
   formatShortDateVN,
   getEventCategoryMeta,
   getUserRoleMeta,
@@ -97,7 +120,9 @@ import type {
   EventItem,
   EventServiceRequest,
   EventStatus,
+  EventTicketMetrics,
   FeedbackItem,
+  MyEventsTab,
   PaymentStatus,
   PreselectedServiceBooking,
   PublicContactInfo,
@@ -114,18 +139,19 @@ function defaultRequestStartDatetime(daysAhead: number, hour: number): string {
 }
 
 const NAV_TAB_ORDER = ['discover', 'services', 'contact', 'tickets'] as const;
-const MY_EVENTS_TAB_ORDER = ['registered', 'requests'] as const;
+const MY_EVENTS_TAB_ORDER = ['registered', 'requests', 'managing'] as const;
 
 interface UserLayoutProps {
   currentUser: AppUser | null;
   activePage: PublicPage;
-  activeMyEventsTab?: 'registered' | 'requests';
+  activeMyEventsTab?: MyEventsTab;
   openCreateRequestSignal?: number;
   selectedEventId?: string | null;
   events: EventItem[];
   eventsLoading: boolean;
   registrations: RegistrationItem[];
   regCountsByEvent?: Record<string, number>;
+  regMetricsByEvent?: Record<string, EventTicketMetrics>;
   regCountsAvailable?: boolean;
   pendingServiceBooking?: PreselectedServiceBooking | null;
   feedbacks: FeedbackItem[];
@@ -138,7 +164,7 @@ interface UserLayoutProps {
   onToggleAmbient: () => void;
   onNavigatePage: (
     page: 'discover' | 'services' | 'contact' | 'tickets',
-    tab?: 'registered' | 'requests'
+    tab?: MyEventsTab
   ) => void;
   onOpenEventDetail: (eventId: string) => void;
   onRequestServiceBooking?: (preset?: PreselectedServiceBooking) => void;
@@ -174,6 +200,7 @@ export function UserLayout({
   eventsLoading,
   registrations,
   regCountsByEvent,
+  regMetricsByEvent,
   regCountsAvailable = false,
   pendingServiceBooking,
   feedbacks,
@@ -197,6 +224,7 @@ export function UserLayout({
   const [statusFilter, setStatusFilter] = useState<'all' | EventStatus>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [organizerRevFilter, setOrganizerRevFilter] = useState<'all' | 'paid' | 'free'>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [isTransitioningOut, setIsTransitioningOut] = useState(false);
@@ -219,7 +247,11 @@ export function UserLayout({
   const [ratingComment, setRatingComment] = useState('');
   const [sendingFeedback, setSendingFeedback] = useState(false);
 
-  const [myEventsTab, setMyEventsTab] = useState<'registered' | 'requests'>(activeMyEventsTab);
+  const [myEventsTab, setMyEventsTab] = useState<MyEventsTab>(activeMyEventsTab);
+  const [managingEventId, setManagingEventId] = useState<string | null>(null);
+  const [managingInitialTab, setManagingInitialTab] =
+    useState<OrganizerManageSubTab>('checkin');
+  const [managingChartMode, setManagingChartMode] = useState<'revenue' | 'tickets'>('revenue');
   const [showCreateRequestForm, setShowCreateRequestForm] = useState(false);
   const [editingRequestId, setEditingRequestId] = useState<string | null>(null);
   const [confirmCancelRequest, setConfirmCancelRequest] = useState<EventItem | null>(null);
@@ -310,6 +342,7 @@ export function UserLayout({
   useEffect(() => {
     if (openCreateRequestSignal > 0) {
       setEditingRequestId(null);
+      setManagingEventId(null);
       setMyEventsTab('requests');
       setShowCreateRequestForm(true);
       if (pendingServiceBooking) {
@@ -381,12 +414,17 @@ export function UserLayout({
 
   function smoothNavigatePage(
     page: 'discover' | 'services' | 'contact' | 'tickets',
-    tab?: 'registered' | 'requests',
+    tab?: MyEventsTab,
     openCreateForm = false
   ) {
     setMobileMenuOpen(false);
     if (tab) {
       setMyEventsTab(tab);
+      if (tab !== 'managing') {
+        setManagingEventId(null);
+      }
+    } else if (page !== 'tickets') {
+      setManagingEventId(null);
     }
     if (!openCreateForm) {
       setEditingRequestId(null);
@@ -445,6 +483,147 @@ export function UserLayout({
     );
   }, [events, currentUser]);
 
+  const approvedMyEvents = useMemo(() => {
+    return myRequests.filter(
+      (ev) => isEventOwnedByUser(ev, currentUser) && isApprovedOrganizerEvent(ev)
+    );
+  }, [myRequests, currentUser]);
+
+  const approvedRevenueStats = useMemo(() => {
+    let totalRevenue = 0;
+    let totalPlatformFee = 0;
+    let totalNetRevenue = 0;
+    let totalTickets = 0;
+    let totalPaidTickets = 0;
+    let totalFreeTickets = 0;
+    let totalCheckedInTickets = 0;
+    let totalMaxSlots = 0;
+
+    const eventRows = approvedMyEvents.map((ev) => {
+      const evIsPaid = isEventPaid(ev);
+      const unitPrice = evIsPaid ? Math.max(0, Math.round(Number(ev.ticketPrice || 0))) : 0;
+      const liveMetrics =
+        regCountsAvailable && regMetricsByEvent ? regMetricsByEvent[ev.id] : undefined;
+      const fallbackSold =
+        regCountsAvailable && regCountsByEvent
+          ? regCountsByEvent[ev.id] ?? 0
+          : Math.max(0, Number(ev.registeredCount || 0));
+
+      const soldTickets = liveMetrics ? liveMetrics.totalTickets : fallbackSold;
+      const paidTickets = liveMetrics
+        ? liveMetrics.paidTickets
+        : evIsPaid
+        ? soldTickets
+        : 0;
+      const freeTickets = liveMetrics
+        ? liveMetrics.freeTickets
+        : evIsPaid
+        ? 0
+        : soldTickets;
+      const checkedInTickets = liveMetrics
+        ? liveMetrics.checkedInTickets
+        : Math.min(soldTickets, Math.max(0, Number(ev.checkedInCount || 0)));
+      const grossRevenue = liveMetrics
+        ? liveMetrics.grossRevenue
+        : evIsPaid
+        ? paidTickets * unitPrice
+        : 0;
+
+      const feePercent = evIsPaid
+        ? Number.isFinite(Number(ev.platformFeePercent))
+          ? Number(ev.platformFeePercent)
+          : PLATFORM_SERVICE_FEE_PERCENT
+        : 0;
+      const platformFee =
+        grossRevenue > 0 ? Math.round((grossRevenue * feePercent) / 100) : 0;
+      const netRevenue = Math.max(0, grossRevenue - platformFee);
+      const maxSlots = Math.max(0, Number(ev.maxSlots || 0));
+      const checkInRate =
+        soldTickets > 0 ? Math.round((checkedInTickets / soldTickets) * 100) : 0;
+      const fillRate =
+        maxSlots > 0 ? Math.min(100, Math.round((soldTickets / maxSlots) * 100)) : 0;
+
+      totalRevenue += grossRevenue;
+      totalPlatformFee += platformFee;
+      totalNetRevenue += netRevenue;
+      totalTickets += soldTickets;
+      totalPaidTickets += paidTickets;
+      totalFreeTickets += freeTickets;
+      totalCheckedInTickets += checkedInTickets;
+      totalMaxSlots += maxSlots;
+
+      return {
+        event: ev,
+        isPaid: evIsPaid,
+        unitPrice,
+        soldTickets,
+        paidTickets,
+        freeTickets,
+        checkedInTickets,
+        maxSlots,
+        grossRevenue,
+        platformFee,
+        netRevenue,
+        feePercent,
+        checkInRate,
+        fillRate,
+      };
+    });
+
+    const overallCheckInRate =
+      totalTickets > 0 ? Math.round((totalCheckedInTickets / totalTickets) * 100) : 0;
+
+    const chartData = eventRows.slice(0, 8).map((row) => ({
+      name:
+        row.event.title.length > 16
+          ? `${row.event.title.slice(0, 16)}…`
+          : row.event.title,
+      grossRevenue: row.grossRevenue,
+      netRevenue: row.netRevenue,
+      soldTickets: row.soldTickets,
+      checkedInTickets: row.checkedInTickets,
+    }));
+
+    return {
+      totalRevenue,
+      totalPlatformFee,
+      totalNetRevenue,
+      totalTickets,
+      totalPaidTickets,
+      totalFreeTickets,
+      totalCheckedInTickets,
+      totalMaxSlots,
+      overallCheckInRate,
+      eventRows,
+      chartData,
+    };
+  }, [approvedMyEvents, regCountsAvailable, regMetricsByEvent, regCountsByEvent]);
+
+  const managedEvent = useMemo(() => {
+    if (!managingEventId) return null;
+    return approvedMyEvents.find((e) => e.id === managingEventId) || null;
+  }, [approvedMyEvents, managingEventId]);
+
+  function openOrganizerManageEvent(
+    ev: EventItem,
+    initialTab: OrganizerManageSubTab = 'checkin'
+  ) {
+    if (!isEventOwnedByUser(ev, currentUser) || !isApprovedOrganizerEvent(ev)) {
+      onNotify(
+        'Bạn chỉ có thể quản lý các sự kiện do chính mình tạo và đã được Admin duyệt.',
+        'error'
+      );
+      return;
+    }
+    setManagingInitialTab(initialTab);
+    setManagingEventId(ev.id);
+    setShowCreateRequestForm(false);
+    setEditingRequestId(null);
+    setMyEventsTab('managing');
+    onNavigatePage('tickets', 'managing');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   const requestStats = useMemo(() => {
     return {
       total: myRequests.length,
@@ -453,6 +632,100 @@ export function UserLayout({
       confirmed: myRequests.filter((e) => e.planningStatus === 'confirmed').length,
     };
   }, [myRequests]);
+
+  const organizerTicketStats = useMemo(() => {
+    let totalRevenue = 0;
+    let totalPlatformFee = 0;
+    let totalNetRevenue = 0;
+    let totalTicketsSold = 0;
+    let freeTicketsCount = 0;
+    let paidTicketsCount = 0;
+    let freeEventsCount = 0;
+    let paidEventsCount = 0;
+
+    const eventBreakdown = myRequests.map((ev) => {
+      const evIsPaid = isEventPaid(ev);
+      const unitPrice = evIsPaid ? Math.max(0, Math.round(Number(ev.ticketPrice || 0))) : 0;
+      const liveMetrics =
+        regCountsAvailable && regMetricsByEvent ? regMetricsByEvent[ev.id] : undefined;
+      const fallbackSold =
+        regCountsAvailable && regCountsByEvent
+          ? regCountsByEvent[ev.id] ?? 0
+          : Math.max(0, Number(ev.registeredCount || 0));
+
+      const soldTickets = liveMetrics ? liveMetrics.totalTickets : fallbackSold;
+      const paidTickets = liveMetrics
+        ? liveMetrics.paidTickets
+        : evIsPaid
+        ? soldTickets
+        : 0;
+      const freeTickets = liveMetrics
+        ? liveMetrics.freeTickets
+        : evIsPaid
+        ? 0
+        : soldTickets;
+      const grossRevenue =
+        liveMetrics && liveMetrics.grossRevenue > 0
+          ? liveMetrics.grossRevenue
+          : evIsPaid
+          ? paidTickets * unitPrice
+          : 0;
+
+      const feePercent = evIsPaid
+        ? Number.isFinite(Number(ev.platformFeePercent))
+          ? Number(ev.platformFeePercent)
+          : PLATFORM_SERVICE_FEE_PERCENT
+        : 0;
+      const platformFee =
+        grossRevenue > 0 ? Math.round((grossRevenue * feePercent) / 100) : 0;
+      const netRevenue = Math.max(0, grossRevenue - platformFee);
+
+      totalRevenue += grossRevenue;
+      totalPlatformFee += platformFee;
+      totalNetRevenue += netRevenue;
+      totalTicketsSold += soldTickets;
+      freeTicketsCount += freeTickets;
+      paidTicketsCount += paidTickets;
+      if (evIsPaid) paidEventsCount += 1;
+      else freeEventsCount += 1;
+
+      return {
+        event: ev,
+        isPaid: evIsPaid,
+        unitPrice,
+        soldTickets,
+        paidTickets,
+        freeTickets,
+        maxSlots: Math.max(0, Number(ev.maxSlots || 0)),
+        grossRevenue,
+        platformFee,
+        netRevenue,
+        feePercent,
+      };
+    });
+
+    return {
+      totalRevenue,
+      totalPlatformFee,
+      totalNetRevenue,
+      totalTicketsSold,
+      freeTicketsCount,
+      paidTicketsCount,
+      freeEventsCount,
+      paidEventsCount,
+      eventBreakdown,
+    };
+  }, [myRequests, regCountsAvailable, regMetricsByEvent, regCountsByEvent]);
+
+  const filteredOrganizerBreakdown = useMemo(() => {
+    if (organizerRevFilter === 'paid') {
+      return organizerTicketStats.eventBreakdown.filter((r) => r.isPaid || r.paidTickets > 0);
+    }
+    if (organizerRevFilter === 'free') {
+      return organizerTicketStats.eventBreakdown.filter((r) => !r.isPaid || r.freeTickets > 0);
+    }
+    return organizerTicketStats.eventBreakdown;
+  }, [organizerTicketStats.eventBreakdown, organizerRevFilter]);
 
   useEffect(() => {
     if (!currentUser?.uid) {
@@ -1027,7 +1300,7 @@ export function UserLayout({
     rect: myEventsTabPill,
   } = useSlidingIndicator(
     myEventsTab,
-    `${activePage}-${myRegistrations.length}-${myRequests.length}-${Boolean(currentUser)}`
+    `${activePage}-${myRegistrations.length}-${myRequests.length}-${approvedMyEvents.length}-${Boolean(currentUser)}`
   );
 
   const {
@@ -2206,13 +2479,13 @@ export function UserLayout({
                   </div>
                 ) : (
                   <div className="space-y-6">
-                    {/* 2 Clean Tabs with Sliding Active Indicator Pill */}
+                    {/* 3 Clean Tabs with Sliding Active Indicator Pill */}
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div
                         ref={myEventsTabRef}
                         role="tablist"
                         aria-label="Phân mục Sự kiện của tôi"
-                        className="relative w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200/80 dark:border-white/15 rounded-full"
+                        className="relative w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200/80 dark:border-white/15 rounded-full"
                       >
                         <span
                           aria-hidden="true"
@@ -2231,18 +2504,19 @@ export function UserLayout({
                           aria-selected={myEventsTab === 'registered'}
                           onClick={() => {
                             setEditingRequestId(null);
+                            setManagingEventId(null);
                             setShowCreateRequestForm(false);
                             setMyEventsTab('registered');
                             onNavigatePage('tickets', 'registered');
                           }}
-                          className={`relative z-10 min-h-[40px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs sm:text-sm rounded-full transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`relative z-10 min-h-[40px] inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-4 py-2 text-[11px] sm:text-sm rounded-full transition-colors cursor-pointer whitespace-nowrap ${
                             myEventsTab === 'registered'
                               ? 'text-slate-900 dark:text-slate-950 font-semibold'
                               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium'
                           }`}
                         >
                           <Ticket className="w-3.5 h-3.5 shrink-0" />
-                          <span className="sm:hidden">Đã ĐK ({myRegistrations.length})</span>
+                          <span className="sm:hidden">Vé ({myRegistrations.length})</span>
                           <span className="hidden sm:inline">
                             Đã đăng ký tham gia ({myRegistrations.length})
                           </span>
@@ -2253,10 +2527,11 @@ export function UserLayout({
                           role="tab"
                           aria-selected={myEventsTab === 'requests'}
                           onClick={() => {
+                            setManagingEventId(null);
                             setMyEventsTab('requests');
                             onNavigatePage('tickets', 'requests');
                           }}
-                          className={`relative z-10 min-h-[40px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs sm:text-sm rounded-full transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`relative z-10 min-h-[40px] inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-4 py-2 text-[11px] sm:text-sm rounded-full transition-colors cursor-pointer whitespace-nowrap ${
                             myEventsTab === 'requests'
                               ? 'text-slate-900 dark:text-slate-950 font-semibold'
                               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium'
@@ -2273,6 +2548,29 @@ export function UserLayout({
                               className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
                             />
                           )}
+                        </button>
+                        <button
+                          ref={setMyEventsTabRef('managing')}
+                          type="button"
+                          role="tab"
+                          aria-selected={myEventsTab === 'managing'}
+                          onClick={() => {
+                            setEditingRequestId(null);
+                            setShowCreateRequestForm(false);
+                            setMyEventsTab('managing');
+                            onNavigatePage('tickets', 'managing');
+                          }}
+                          className={`relative z-10 min-h-[40px] inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-4 py-2 text-[11px] sm:text-sm rounded-full transition-colors cursor-pointer whitespace-nowrap ${
+                            myEventsTab === 'managing'
+                              ? 'text-slate-900 dark:text-slate-950 font-semibold'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium'
+                          }`}
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                          <span className="sm:hidden">Tổ chức ({approvedMyEvents.length})</span>
+                          <span className="hidden sm:inline">
+                            Sự kiện đang tổ chức ({approvedMyEvents.length})
+                          </span>
                         </button>
                       </div>
                     </div>
@@ -2881,6 +3179,262 @@ export function UserLayout({
                               </div>
                             </div>
 
+                            {/* Organizer Ticket & Revenue Statistics Dashboard */}
+                            <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-5">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div>
+                                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                                    <Coins className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                    <span>Thống kê tiền vé &amp; doanh thu sự kiện</span>
+                                  </h2>
+                                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                    Tổng hợp doanh thu vé và số lượng vé đã bán/đăng ký trên các sự kiện bạn tổ chức
+                                    {organizerTicketStats.totalPlatformFee > 0
+                                      ? ` · Phí nền tảng (${PLATFORM_SERVICE_FEE_PERCENT}%): ${formatMoneyVND(
+                                          organizerTicketStats.totalPlatformFee
+                                        )}`
+                                      : ''}
+                                  </p>
+                                </div>
+                                {myRequests.length > 0 && (
+                                  <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-950/75 border border-slate-200 dark:border-white/10 self-start sm:self-auto">
+                                    {(
+                                      [
+                                        { key: 'all', label: 'Tất cả' },
+                                        { key: 'paid', label: 'Vé có phí' },
+                                        { key: 'free', label: 'Vé miễn phí' },
+                                      ] as const
+                                    ).map((opt) => (
+                                      <button
+                                        key={opt.key}
+                                        type="button"
+                                        onClick={() => setOrganizerRevFilter(opt.key)}
+                                        className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                                          organizerRevFilter === opt.key
+                                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                                <div className="rounded-xl p-4 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/80 dark:border-indigo-400/25">
+                                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                                    <span>Tổng doanh thu vé</span>
+                                    <Wallet className="w-4 h-4 shrink-0" />
+                                  </div>
+                                  <div className="mt-1.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                                    {formatMoneyVND(organizerTicketStats.totalRevenue)}
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                                    Thực nhận sau phí:{' '}
+                                    <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                                      {formatMoneyVND(organizerTicketStats.totalNetRevenue)}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="rounded-xl p-4 bg-slate-50/80 dark:bg-slate-950/50 border border-slate-200 dark:border-white/10">
+                                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-600 dark:text-slate-400">
+                                    <span>Tổng vé đã bán / đăng ký</span>
+                                    <Ticket className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                                  </div>
+                                  <div className="mt-1.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                                    {formatNumberVN(organizerTicketStats.totalTicketsSold)}{' '}
+                                    <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+                                      vé
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    Trên {myRequests.length} sự kiện do bạn tạo
+                                  </div>
+                                </div>
+
+                                <div className="rounded-xl p-4 bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-400/25">
+                                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                                    <span>Số lượng vé miễn phí</span>
+                                    <Users className="w-4 h-4 shrink-0" />
+                                  </div>
+                                  <div className="mt-1.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                                    {formatNumberVN(organizerTicketStats.freeTicketsCount)}{' '}
+                                    <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+                                      vé
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                                    {organizerTicketStats.freeEventsCount} sự kiện miễn phí
+                                  </div>
+                                </div>
+
+                                <div className="rounded-xl p-4 bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-400/25">
+                                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-amber-700 dark:text-amber-300">
+                                    <span>Số lượng vé có phí</span>
+                                    <Coins className="w-4 h-4 shrink-0" />
+                                  </div>
+                                  <div className="mt-1.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                                    {formatNumberVN(organizerTicketStats.paidTicketsCount)}{' '}
+                                    <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+                                      vé
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                                    {organizerTicketStats.paidEventsCount} sự kiện có phí
+                                  </div>
+                                </div>
+                              </div>
+
+                              {myRequests.length > 0 && (
+                                filteredOrganizerBreakdown.length === 0 ? (
+                                  <div className="rounded-xl border border-dashed border-slate-200 dark:border-white/15 p-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                                    Không có sự kiện nào phù hợp với bộ lọc loại vé đang chọn.
+                                  </div>
+                                ) : (
+                                  <div>
+                                    {/* Desktop breakdown table */}
+                                    <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-white/10">
+                                      <table className="w-full text-left border-collapse">
+                                        <thead>
+                                          <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-white/10 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                            <th className="py-2.5 px-3.5">Sự kiện</th>
+                                            <th className="py-2.5 px-3.5">Hình thức vé</th>
+                                            <th className="py-2.5 px-3.5 text-right">Vé đã bán / ĐK</th>
+                                            <th className="py-2.5 px-3.5 text-right">Doanh thu vé</th>
+                                            <th className="py-2.5 px-3.5 text-right">Thực nhận dự kiến</th>
+                                            <th className="py-2.5 px-3.5 text-right">Chi tiết</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
+                                          {filteredOrganizerBreakdown.map((row) => {
+                                            const rowPlanMeta =
+                                              PLANNING_STATUS_META[row.event.planningStatus] ||
+                                              PLANNING_STATUS_META.pending_review;
+                                            return (
+                                              <tr
+                                                key={row.event.id}
+                                                className="hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
+                                              >
+                                                <td className="py-3 px-3.5 max-w-[260px]">
+                                                  <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                                    {row.event.title}
+                                                  </div>
+                                                  <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                                    <span>{formatShortDateVN(row.event.startTime)}</span>
+                                                    <span>·</span>
+                                                    <span className={rowPlanMeta.textClass}>
+                                                      {rowPlanMeta.label}
+                                                    </span>
+                                                  </div>
+                                                </td>
+                                                <td className="py-3 px-3.5 whitespace-nowrap">
+                                                  {row.isPaid ? (
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30 tabular-nums">
+                                                      Có phí · {formatMoneyVND(row.unitPrice)}
+                                                    </span>
+                                                  ) : (
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-400/30">
+                                                      Miễn phí (0đ)
+                                                    </span>
+                                                  )}
+                                                </td>
+                                                <td className="py-3 px-3.5 text-right font-semibold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
+                                                  {formatNumberVN(row.soldTickets)} /{' '}
+                                                  {formatNumberVN(row.maxSlots)} vé
+                                                </td>
+                                                <td className="py-3 px-3.5 text-right font-semibold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
+                                                  {formatMoneyVND(row.grossRevenue)}
+                                                </td>
+                                                <td className="py-3 px-3.5 text-right tabular-nums whitespace-nowrap">
+                                                  <div className="font-semibold text-indigo-600 dark:text-indigo-400">
+                                                    {formatMoneyVND(row.netRevenue)}
+                                                  </div>
+                                                  {row.platformFee > 0 && (
+                                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                      -{formatMoneyVND(row.platformFee)} ({row.feePercent}%)
+                                                    </div>
+                                                  )}
+                                                </td>
+                                                <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                                                  {row.event.isPublic !== false ? (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => smoothOpenEventDetail(row.event.id)}
+                                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 rounded-md cursor-pointer"
+                                                    >
+                                                      <span>Xem sự kiện</span>
+                                                      <ArrowRight className="w-3 h-3" />
+                                                    </button>
+                                                  ) : (
+                                                    <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                                      Chưa công khai
+                                                    </span>
+                                                  )}
+                                                </td>
+                                              </tr>
+                                            );
+                                          })}
+                                        </tbody>
+                                      </table>
+                                    </div>
+
+                                    {/* Mobile breakdown cards */}
+                                    <div className="md:hidden space-y-2.5">
+                                      {filteredOrganizerBreakdown.map((row) => (
+                                        <div
+                                          key={row.event.id}
+                                          className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/60 dark:bg-slate-950/50 p-3.5 space-y-2"
+                                        >
+                                          <div className="flex items-start justify-between gap-2">
+                                            <div className="min-w-0">
+                                              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                                {row.event.title}
+                                              </div>
+                                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                {formatShortDateVN(row.event.startTime)}
+                                              </div>
+                                            </div>
+                                            <span
+                                              className={`shrink-0 px-2 py-0.5 text-[11px] font-semibold rounded-md border ${
+                                                row.isPaid
+                                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30'
+                                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-400/30'
+                                              }`}
+                                            >
+                                              {row.isPaid ? formatMoneyVND(row.unitPrice) : 'Miễn phí'}
+                                            </span>
+                                          </div>
+                                          <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-slate-200/70 dark:border-white/10 text-[11px]">
+                                            <div>
+                                              <div className="text-slate-500 dark:text-slate-400">Đã bán</div>
+                                              <div className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                                                {formatNumberVN(row.soldTickets)}/{formatNumberVN(row.maxSlots)}
+                                              </div>
+                                            </div>
+                                            <div>
+                                              <div className="text-slate-500 dark:text-slate-400">Doanh thu</div>
+                                              <div className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                                                {formatMoneyVND(row.grossRevenue)}
+                                              </div>
+                                            </div>
+                                            <div>
+                                              <div className="text-slate-500 dark:text-slate-400">Thực nhận</div>
+                                              <div className="font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                                                {formatMoneyVND(row.netRevenue)}
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )
+                              )}
+                            </div>
+
                             {myRequests.length === 0 ? (
                               <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-10 text-center">
                                 <ClipboardList className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
@@ -3220,7 +3774,7 @@ export function UserLayout({
                                             )}
                                           </div>
 
-                                          {/* User Edit / Cancel Controls (Unlocked only while pending_review) */}
+                                          {/* User Edit / Cancel Controls OR Approved Event Organizer Management */}
                                           <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center justify-between gap-2.5">
                                             {ev.planningStatus === 'pending_review' ? (
                                               <>
@@ -3247,6 +3801,33 @@ export function UserLayout({
                                                   </button>
                                                 </div>
                                               </>
+                                            ) : ev.planningStatus === 'confirmed' ? (
+                                              <>
+                                                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                                                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                                                  <span>
+                                                    Sự kiện đã được Admin duyệt — sẵn sàng quản lý &amp; Check-in.
+                                                  </span>
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => openOrganizerManageEvent(ev, 'checkin')}
+                                                    className="ef-btn-tactile min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-full cursor-pointer"
+                                                  >
+                                                    <QrCode className="w-3.5 h-3.5" />
+                                                    <span>Quét QR Check-in</span>
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => openOrganizerManageEvent(ev, 'attendees')}
+                                                    className="ef-btn-tactile min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer"
+                                                  >
+                                                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                                                    <span>Quản lý sự kiện</span>
+                                                  </button>
+                                                </div>
+                                              </>
                                             ) : (
                                               <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
                                                 <Lock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
@@ -3257,6 +3838,599 @@ export function UserLayout({
                                             )}
                                           </div>
                                         </div>
+                                      </div>
+                                    </article>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Tab 3: Sự kiện đang tổ chức (Approved Organizer Workspace & Revenue Analytics) */}
+                    {myEventsTab === 'managing' && (
+                      <div className="space-y-6">
+                        {managedEvent ? (
+                          <OrganizerEventManagePanel
+                            event={managedEvent}
+                            allEvents={events}
+                            currentUser={currentUser}
+                            isDark={theme === 'dark'}
+                            initialTab={managingInitialTab}
+                            onBack={() => setManagingEventId(null)}
+                            onOpenPublicDetail={smoothOpenEventDetail}
+                            onNotify={onNotify}
+                          />
+                        ) : (
+                          <>
+                            {/* Organizer Revenue & Check-in Overview KPIs (Approved Events) */}
+                            <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-5">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div>
+                                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                                    <BarChart3 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                    <span>Thống kê doanh thu Người tổ chức</span>
+                                  </h2>
+                                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                    Tổng hợp từ các sự kiện đã được Admin duyệt (chỉ tính đơn hợp lệ/đã thanh toán, loại trừ đơn đã hủy)
+                                  </p>
+                                </div>
+                                {approvedMyEvents.length > 0 && (
+                                  <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-950/75 border border-slate-200 dark:border-white/10 self-start sm:self-auto">
+                                    <button
+                                      type="button"
+                                      onClick={() => setManagingChartMode('revenue')}
+                                      className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                                        managingChartMode === 'revenue'
+                                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                                      }`}
+                                    >
+                                      Doanh thu (VNĐ)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setManagingChartMode('tickets')}
+                                      className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                                        managingChartMode === 'tickets'
+                                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                                      }`}
+                                    >
+                                      Lượng vé &amp; Check-in
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                                <div className="rounded-xl p-4 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/80 dark:border-indigo-400/25">
+                                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                                    <span>Tổng doanh thu vé thu được</span>
+                                    <Wallet className="w-4 h-4 shrink-0" />
+                                  </div>
+                                  <div className="mt-1.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                                    {formatMoneyVND(approvedRevenueStats.totalRevenue)}
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                                    Thực nhận sau phí:{' '}
+                                    <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                                      {formatMoneyVND(approvedRevenueStats.totalNetRevenue)}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="rounded-xl p-4 bg-slate-50/80 dark:bg-slate-950/50 border border-slate-200 dark:border-white/10">
+                                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-600 dark:text-slate-400">
+                                    <span>Tổng số vé đã bán / ĐK</span>
+                                    <Ticket className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                                  </div>
+                                  <div className="mt-1.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                                    {formatNumberVN(approvedRevenueStats.totalTickets)}{' '}
+                                    <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+                                      vé
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    {formatNumberVN(approvedRevenueStats.totalPaidTickets)} có phí ·{' '}
+                                    {formatNumberVN(approvedRevenueStats.totalFreeTickets)} miễn phí
+                                  </div>
+                                </div>
+
+                                <div className="rounded-xl p-4 bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-400/25">
+                                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                                    <span>Tỷ lệ Check-in thực tế</span>
+                                    <TrendingUp className="w-4 h-4 shrink-0" />
+                                  </div>
+                                  <div className="mt-1.5 text-xl sm:text-2xl font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                                    {approvedRevenueStats.overallCheckInRate}%
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                                    {formatNumberVN(approvedRevenueStats.totalCheckedInTickets)} /{' '}
+                                    {formatNumberVN(approvedRevenueStats.totalTickets)} vé hợp lệ đã tham dự
+                                  </div>
+                                </div>
+
+                                <div className="rounded-xl p-4 bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-400/25">
+                                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-amber-700 dark:text-amber-300">
+                                    <span>Sự kiện đã duyệt vận hành</span>
+                                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                                  </div>
+                                  <div className="mt-1.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                                    {approvedMyEvents.length}{' '}
+                                    <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+                                      sự kiện
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                                    Tổng quy mô {formatNumberVN(approvedRevenueStats.totalMaxSlots)} vé
+                                  </div>
+                                </div>
+                              </div>
+
+                              {approvedMyEvents.length > 0 && (
+                                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-1">
+                                  {/* Visual Chart */}
+                                  <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-slate-950/40 p-4 flex flex-col justify-between">
+                                    <div className="mb-3">
+                                      <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                                        {managingChartMode === 'revenue'
+                                          ? 'Biểu đồ doanh thu theo sự kiện'
+                                          : 'Biểu đồ lượng vé & Check-in theo sự kiện'}
+                                      </h3>
+                                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                        {managingChartMode === 'revenue'
+                                          ? 'So sánh tổng tiền vé và thực nhận sau phí nền tảng'
+                                          : 'So sánh số vé đã đăng ký và số vé đã Check-in thực tế'}
+                                      </p>
+                                    </div>
+
+                                    {managingChartMode === 'revenue' &&
+                                    approvedRevenueStats.totalRevenue === 0 ? (
+                                      <div className="h-52 flex flex-col items-center justify-center text-center px-4">
+                                        <Coins className="w-8 h-8 text-slate-300 dark:text-slate-600 mb-2" />
+                                        <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                          Tổng doanh thu: 0đ
+                                        </p>
+                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                          Chưa có đơn vé có phí thanh toán thành công. Bạn có thể chuyển
+                                          sang chế độ Lượng vé &amp; Check-in để xem biểu đồ vé.
+                                        </p>
+                                      </div>
+                                    ) : managingChartMode === 'tickets' &&
+                                      approvedRevenueStats.totalTickets === 0 ? (
+                                      <div className="h-52 flex flex-col items-center justify-center text-center px-4">
+                                        <Ticket className="w-8 h-8 text-slate-300 dark:text-slate-600 mb-2" />
+                                        <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                          Chưa có lượt đăng ký vé nào (0 vé)
+                                        </p>
+                                      </div>
+                                    ) : (
+                                      <div className="h-56 w-full">
+                                        <ResponsiveContainer width="100%" height="100%">
+                                          <BarChart
+                                            data={approvedRevenueStats.chartData}
+                                            margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                                          >
+                                            <CartesianGrid
+                                              strokeDasharray="3 3"
+                                              stroke={
+                                                theme === 'dark'
+                                                  ? 'rgba(255,255,255,0.1)'
+                                                  : '#E2E8F0'
+                                              }
+                                              vertical={false}
+                                            />
+                                            <XAxis
+                                              dataKey="name"
+                                              tick={{
+                                                fontSize: 10,
+                                                fill: theme === 'dark' ? '#94A3B8' : '#64748B',
+                                              }}
+                                              axisLine={{
+                                                stroke:
+                                                  theme === 'dark'
+                                                    ? 'rgba(255,255,255,0.12)'
+                                                    : '#E2E8F0',
+                                              }}
+                                              tickLine={false}
+                                            />
+                                            <YAxis
+                                              allowDecimals={managingChartMode === 'revenue'}
+                                              tick={{
+                                                fontSize: 10,
+                                                fill: theme === 'dark' ? '#94A3B8' : '#64748B',
+                                              }}
+                                              axisLine={false}
+                                              tickLine={false}
+                                              tickFormatter={(val: number) =>
+                                                managingChartMode === 'revenue'
+                                                  ? val >= 1000000
+                                                    ? `${(val / 1000000).toFixed(1)}tr`
+                                                    : val >= 1000
+                                                    ? `${Math.round(val / 1000)}k`
+                                                    : String(val)
+                                                  : String(val)
+                                              }
+                                            />
+                                            <Tooltip
+                                              formatter={(val) =>
+                                                managingChartMode === 'revenue'
+                                                  ? formatMoneyVND(Number(val ?? 0))
+                                                  : `${formatNumberVN(Number(val ?? 0))} vé`
+                                              }
+                                              contentStyle={{
+                                                backgroundColor:
+                                                  theme === 'dark' ? '#0F172A' : '#FFFFFF',
+                                                borderColor:
+                                                  theme === 'dark'
+                                                    ? 'rgba(255,255,255,0.15)'
+                                                    : '#E2E8F0',
+                                                color: theme === 'dark' ? '#F8FAFC' : '#0F172A',
+                                                borderRadius: '8px',
+                                                fontSize: '12px',
+                                              }}
+                                              itemStyle={{
+                                                color: theme === 'dark' ? '#E2E8F0' : '#0F172A',
+                                              }}
+                                              labelStyle={{
+                                                color: theme === 'dark' ? '#F8FAFC' : '#0F172A',
+                                                fontWeight: 600,
+                                              }}
+                                            />
+                                            {managingChartMode === 'revenue' ? (
+                                              <>
+                                                <Bar
+                                                  dataKey="grossRevenue"
+                                                  name="Tổng tiền vé"
+                                                  fill="#4F46E5"
+                                                  radius={[4, 4, 0, 0]}
+                                                />
+                                                <Bar
+                                                  dataKey="netRevenue"
+                                                  name="Thực nhận BTC"
+                                                  fill="#10B981"
+                                                  radius={[4, 4, 0, 0]}
+                                                />
+                                              </>
+                                            ) : (
+                                              <>
+                                                <Bar
+                                                  dataKey="soldTickets"
+                                                  name="Vé đã bán / ĐK"
+                                                  fill="#6366F1"
+                                                  radius={[4, 4, 0, 0]}
+                                                />
+                                                <Bar
+                                                  dataKey="checkedInTickets"
+                                                  name="Đã Check-in"
+                                                  fill="#10B981"
+                                                  radius={[4, 4, 0, 0]}
+                                                />
+                                              </>
+                                            )}
+                                          </BarChart>
+                                        </ResponsiveContainer>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {/* Per-Event Revenue Summary Table */}
+                                  <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-white/10 overflow-hidden flex flex-col">
+                                    <div className="px-4 py-3 bg-slate-50/70 dark:bg-slate-950/60 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-2">
+                                      <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                                        Bảng tổng hợp doanh thu từng sự kiện ({approvedRevenueStats.eventRows.length})
+                                      </h3>
+                                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        Dữ liệu thời gian thực
+                                      </span>
+                                    </div>
+
+                                    <div className="hidden md:block overflow-x-auto">
+                                      <table className="w-full text-left border-collapse">
+                                        <thead>
+                                          <tr className="bg-slate-50 dark:bg-slate-950/40 border-b border-slate-200 dark:border-white/10 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                            <th className="py-2.5 px-3">Sự kiện</th>
+                                            <th className="py-2.5 px-3">Giá vé</th>
+                                            <th className="py-2.5 px-3 text-right">Đã bán / Quy mô</th>
+                                            <th className="py-2.5 px-3 text-right">Check-in</th>
+                                            <th className="py-2.5 px-3 text-right">Doanh thu</th>
+                                            <th className="py-2.5 px-3 text-right">Chi tiết</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
+                                          {approvedRevenueStats.eventRows.map((row) => (
+                                            <tr
+                                              key={row.event.id}
+                                              className="hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
+                                            >
+                                              <td className="py-2.5 px-3 max-w-[185px]">
+                                                <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                                  {row.event.title}
+                                                </div>
+                                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                  {formatShortDateVN(row.event.startTime)}
+                                                </div>
+                                              </td>
+                                              <td className="py-2.5 px-3 whitespace-nowrap tabular-nums">
+                                                {row.isPaid ? (
+                                                  <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                                                    {formatMoneyVND(row.unitPrice)}
+                                                  </span>
+                                                ) : (
+                                                  <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                                                    Miễn phí (0đ)
+                                                  </span>
+                                                )}
+                                              </td>
+                                              <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                                                <div className="font-semibold text-slate-900 dark:text-white">
+                                                  {formatNumberVN(row.soldTickets)} /{' '}
+                                                  {formatNumberVN(row.maxSlots)}
+                                                </div>
+                                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                                  {row.fillRate}% quy mô
+                                                </div>
+                                              </td>
+                                              <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                                                <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                                  {row.checkInRate}%
+                                                </div>
+                                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                                  {formatNumberVN(row.checkedInTickets)}/
+                                                  {formatNumberVN(row.soldTickets)} vé
+                                                </div>
+                                              </td>
+                                              <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                                                <div className="font-bold text-slate-900 dark:text-white">
+                                                  {formatMoneyVND(row.grossRevenue)}
+                                                </div>
+                                                {row.grossRevenue > 0 && (
+                                                  <div className="text-[10px] text-indigo-600 dark:text-indigo-400">
+                                                    Nhận: {formatMoneyVND(row.netRevenue)}
+                                                  </div>
+                                                )}
+                                              </td>
+                                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    openOrganizerManageEvent(row.event, 'stats')
+                                                  }
+                                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 rounded-md cursor-pointer"
+                                                >
+                                                  <span>Xem biểu đồ</span>
+                                                  <ArrowRight className="w-3 h-3" />
+                                                </button>
+                                              </td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+
+                                    {/* Mobile Breakdown Cards */}
+                                    <div className="md:hidden divide-y divide-slate-100 dark:divide-white/10">
+                                      {approvedRevenueStats.eventRows.map((row) => (
+                                        <div key={row.event.id} className="p-3.5 space-y-2">
+                                          <div className="flex items-start justify-between gap-2">
+                                            <div className="min-w-0">
+                                              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                                {row.event.title}
+                                              </div>
+                                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                {row.isPaid
+                                                  ? `Giá vé: ${formatMoneyVND(row.unitPrice)}`
+                                                  : 'Vé miễn phí (0đ)'}
+                                              </div>
+                                            </div>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                openOrganizerManageEvent(row.event, 'stats')
+                                              }
+                                              className="shrink-0 px-2 py-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/15 rounded-md cursor-pointer"
+                                            >
+                                              Chi tiết
+                                            </button>
+                                          </div>
+                                          <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-slate-100 dark:border-white/10 text-[11px] tabular-nums">
+                                            <div>
+                                              <div className="text-slate-500 dark:text-slate-400">
+                                                Đã bán
+                                              </div>
+                                              <div className="font-semibold text-slate-900 dark:text-white">
+                                                {formatNumberVN(row.soldTickets)}/
+                                                {formatNumberVN(row.maxSlots)}
+                                              </div>
+                                            </div>
+                                            <div>
+                                              <div className="text-slate-500 dark:text-slate-400">
+                                                Check-in
+                                              </div>
+                                              <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                                {row.checkInRate}%
+                                              </div>
+                                            </div>
+                                            <div>
+                                              <div className="text-slate-500 dark:text-slate-400">
+                                                Doanh thu
+                                              </div>
+                                              <div className="font-bold text-slate-900 dark:text-white">
+                                                {formatMoneyVND(row.grossRevenue)}
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+
+                            {approvedMyEvents.length === 0 ? (
+                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-10 text-center space-y-3">
+                                <SlidersHorizontal className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+                                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                                  Bạn chưa có sự kiện nào đã được Admin duyệt
+                                </h2>
+                                <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                                  Khi Ban quản trị phê duyệt yêu cầu tổ chức sự kiện của bạn, sự kiện
+                                  sẽ xuất hiện tại đây để bạn chỉnh sửa thông tin, theo dõi người
+                                  tham dự, xem doanh thu và quét mã QR Check-in.
+                                </p>
+                                <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMyEventsTab('requests');
+                                      onNavigatePage('tickets', 'requests');
+                                    }}
+                                    className="px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer"
+                                  >
+                                    Xem yêu cầu tổ chức ({myRequests.length})
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      openNewRequestForm();
+                                      onNavigatePage('tickets', 'requests');
+                                    }}
+                                    className="ef-btn-tactile inline-flex items-center gap-2 px-5 py-2 text-xs sm:text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer"
+                                  >
+                                    <Plus className="w-4 h-4" />
+                                    <span>Tạo yêu cầu tổ chức sự kiện</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                                {approvedRevenueStats.eventRows.map((row, idx) => {
+                                  const ev = row.event;
+                                  const opStatusMeta =
+                                    EVENT_STATUS_META[ev.status] || EVENT_STATUS_META.upcoming;
+
+                                  return (
+                                    <article
+                                      key={ev.id}
+                                      style={{ animationDelay: `${Math.min(idx, 5) * 60}ms` }}
+                                      className="animate-ef-fade-up bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden flex flex-col justify-between"
+                                    >
+                                      <div>
+                                        <div className="relative aspect-video w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                          <EventBanner
+                                            src={ev.bannerUrl}
+                                            alt={ev.title}
+                                            category={ev.category}
+                                            className="w-full h-full"
+                                          />
+                                          <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
+                                            <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-emerald-600 text-white rounded-full shadow-xs">
+                                              <ShieldCheck className="w-3 h-3" />
+                                              Đã duyệt
+                                            </span>
+                                            <span
+                                              className={`inline-flex items-center px-2.5 py-1 text-[11px] font-semibold border rounded-full shadow-xs backdrop-blur-xs ${opStatusMeta.bgClass} ${opStatusMeta.textClass}`}
+                                            >
+                                              {ev.status === 'paused'
+                                                ? 'Đóng đăng ký'
+                                                : opStatusMeta.label}
+                                            </span>
+                                          </div>
+                                        </div>
+
+                                        <div className="p-5 space-y-3">
+                                          <h3 className="text-lg font-bold text-slate-900 dark:text-white leading-snug">
+                                            {ev.title}
+                                          </h3>
+
+                                          <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                                            <div className="flex items-center gap-2 tabular-nums">
+                                              <Calendar className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                              <span>{formatDateTimeVN(ev.startTime)}</span>
+                                            </div>
+                                            <div className="flex items-center gap-2">
+                                              <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                              <span className="truncate">{ev.location}</span>
+                                            </div>
+                                          </div>
+
+                                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 dark:border-white/10 text-xs">
+                                            <div>
+                                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                Vé đã bán / ĐK
+                                              </div>
+                                              <div className="font-bold text-slate-900 dark:text-white tabular-nums">
+                                                {formatNumberVN(row.soldTickets)}/
+                                                {formatNumberVN(row.maxSlots)}
+                                              </div>
+                                            </div>
+                                            <div>
+                                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                Check-in
+                                              </div>
+                                              <div className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                                {formatNumberVN(row.checkedInTickets)} ({row.checkInRate}%)
+                                              </div>
+                                            </div>
+                                            <div>
+                                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                Giá vé
+                                              </div>
+                                              <div className="font-bold text-slate-900 dark:text-white tabular-nums">
+                                                {row.isPaid
+                                                  ? formatMoneyVND(row.unitPrice)
+                                                  : 'Miễn phí'}
+                                              </div>
+                                            </div>
+                                            <div>
+                                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                Doanh thu
+                                              </div>
+                                              <div className="font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                                                {formatMoneyVND(row.grossRevenue)}
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <div className="px-5 pb-5 pt-2 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => openOrganizerManageEvent(ev, 'checkin')}
+                                          className="ef-btn-tactile flex-1 min-w-[140px] min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl cursor-pointer"
+                                        >
+                                          <QrCode className="w-3.5 h-3.5" />
+                                          <span>Quét QR Check-in</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openOrganizerManageEvent(ev, 'attendees')}
+                                          className="ef-btn-tactile min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-xl cursor-pointer"
+                                        >
+                                          <Users className="w-3.5 h-3.5" />
+                                          <span>Tham dự</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openOrganizerManageEvent(ev, 'stats')}
+                                          className="ef-btn-tactile min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 rounded-xl cursor-pointer"
+                                        >
+                                          <BarChart3 className="w-3.5 h-3.5" />
+                                          <span>Doanh thu</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openOrganizerManageEvent(ev, 'edit')}
+                                          className="ef-btn-tactile min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-xl cursor-pointer"
+                                        >
+                                          <Edit3 className="w-3.5 h-3.5" />
+                                          <span>Sửa</span>
+                                        </button>
                                       </div>
                                     </article>
                                   );

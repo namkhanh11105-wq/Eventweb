@@ -42,7 +42,10 @@ import type {
   EventItem,
   EventServiceRequest,
   EventStatus,
+  EventTicketMetrics,
   FeedbackItem,
+  OrganizerApprovedEventUpdateInput,
+  OrganizerCheckInResult,
   OrganizerEventRequestInput,
   PaymentStatus,
   PlanningStatus,
@@ -830,32 +833,112 @@ export function subscribeRegistrations(
   );
 }
 
+export function isEventOwnedByUser(
+  ev: Pick<EventItem, 'clientUserId' | 'clientEmail'> | null | undefined,
+  user: Pick<AppUser, 'uid' | 'email'> | null | undefined
+): boolean {
+  if (!ev || !user) return false;
+  const emailLower = (user.email || '').trim().toLowerCase();
+  const evEmailLower = (ev.clientEmail ?? '').trim().toLowerCase();
+  return (
+    (Boolean(ev.clientUserId) && ev.clientUserId === user.uid) ||
+    (Boolean(emailLower) && Boolean(evEmailLower) && evEmailLower === emailLower)
+  );
+}
+
+export function isApprovedOrganizerEvent(
+  ev: Pick<EventItem, 'planningStatus'> | null | undefined
+): boolean {
+  return Boolean(ev && ev.planningStatus === 'confirmed');
+}
+
+export function subscribeEventRegistrationsForOrganizer(
+  eventId: string,
+  callback: (registrations: RegistrationItem[]) => void,
+  onPermissionError?: (msg: string) => void
+): () => void {
+  const { db: firestore } = requireFirebase();
+  const q = query(collection(firestore, 'registrations'), where('eventId', '==', eventId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => normalizeRegistrationDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => b.registeredAt.localeCompare(a.registeredAt));
+      callback(list);
+    },
+    (err) => {
+      onPermissionError?.(
+        err instanceof Error
+          ? err.message
+          : 'Không thể đọc danh sách người tham dự của sự kiện này trên Cloud Firestore.'
+      );
+      callback([]);
+    }
+  );
+}
+
 /**
  * Counts active (non-cancelled) registrations per event directly from Cloud Firestore `registrations`.
  * If Firestore Security Rules restrict cross-user reads on `registrations`, gracefully reports
  * `available = false` so the UI falls back to `event.registeredCount`.
  */
 export function subscribeEventRegistrationCounts(
-  callback: (counts: Record<string, number>, available: boolean) => void
+  callback: (
+    counts: Record<string, number>,
+    available: boolean,
+    metricsByEvent?: Record<string, EventTicketMetrics>
+  ) => void
 ): () => void {
   const { db: firestore } = requireFirebase();
   return onSnapshot(
     collection(firestore, 'registrations'),
     (snapshot) => {
       const counts: Record<string, number> = {};
+      const metricsByEvent: Record<string, EventTicketMetrics> = {};
       snapshot.docs.forEach((d) => {
         const data = d.data() as Partial<RegistrationItem>;
         const eventId = String(data.eventId ?? '');
         if (!eventId) return;
         if (data.status !== 'cancelled') {
-          const qty = Math.max(1, Number(data.ticketQuantity ?? 1));
-          counts[eventId] = (counts[eventId] ?? 0) + (Number.isFinite(qty) ? qty : 1);
+          const rawQty = Number(data.ticketQuantity ?? 1);
+          const qty = Number.isFinite(rawQty) && rawQty > 0 ? Math.round(rawQty) : 1;
+          const rawUnit = Number(data.unitPrice ?? 0);
+          const unitPrice = Number.isFinite(rawUnit) && rawUnit > 0 ? Math.round(rawUnit) : 0;
+          const rawTotal = Number(data.totalAmount ?? unitPrice * qty);
+          const totalAmount =
+            Number.isFinite(rawTotal) && rawTotal > 0 ? Math.round(rawTotal) : 0;
+          const isPaidOrder =
+            (data.ticketType === 'paid' || totalAmount > 0) &&
+            data.paymentStatus !== 'pending' &&
+            data.paymentStatus !== 'refunded';
+
+          counts[eventId] = (counts[eventId] ?? 0) + qty;
+          if (!metricsByEvent[eventId]) {
+            metricsByEvent[eventId] = {
+              totalTickets: 0,
+              freeTickets: 0,
+              paidTickets: 0,
+              checkedInTickets: 0,
+              grossRevenue: 0,
+            };
+          }
+          metricsByEvent[eventId].totalTickets += qty;
+          if (data.status === 'attended') {
+            metricsByEvent[eventId].checkedInTickets += qty;
+          }
+          if (isPaidOrder) {
+            metricsByEvent[eventId].paidTickets += qty;
+            metricsByEvent[eventId].grossRevenue += totalAmount;
+          } else {
+            metricsByEvent[eventId].freeTickets += qty;
+          }
         }
       });
-      callback(counts, true);
+      callback(counts, true, metricsByEvent);
     },
     () => {
-      callback({}, false);
+      callback({}, false, {});
     }
   );
 }
@@ -1265,6 +1348,92 @@ export async function cancelPendingOrganizerEventRequest(
   }
 }
 
+export async function updateApprovedOrganizerEvent(
+  eventId: string,
+  currentUser: Pick<AppUser, 'uid' | 'email'>,
+  input: OrganizerApprovedEventUpdateInput
+): Promise<void> {
+  const { db: firestore } = requireFirebase();
+  const eventRef = doc(firestore, 'events', eventId);
+  const nowIso = new Date().toISOString();
+  const safeTitle = String(input.title ?? '').trim();
+  const safeDescription = String(input.description ?? '').trim();
+  const safeLocation = String(input.location ?? '').trim();
+  const safeBannerUrl = String(input.bannerUrl ?? '').trim();
+  const parsedMaxSlots = Number(input.maxSlots);
+
+  if (!safeTitle || !safeDescription || !safeLocation) {
+    throw new Error('Vui lòng nhập đầy đủ Tên sự kiện, Địa điểm và Mô tả.');
+  }
+
+  const startMs = new Date(input.startTime).getTime();
+  const endMs = new Date(input.endTime).getTime();
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+    throw new Error('Thời gian kết thúc phải sau thời gian bắt đầu sự kiện.');
+  }
+
+  if (!Number.isFinite(parsedMaxSlots) || parsedMaxSlots < 1) {
+    throw new Error('Quy mô số lượng vé phải lớn hơn 0.');
+  }
+
+  assertEventMediaSizeSafe(safeBannerUrl, []);
+
+  try {
+    const snap = await getDoc(eventRef);
+    if (!snap.exists()) {
+      throw new Error('Sự kiện không tồn tại hoặc đã bị xóa.');
+    }
+    const current = normalizeEventDoc(snap.id, snap.data() as Record<string, unknown>);
+    if (!isEventOwnedByUser(current, currentUser)) {
+      throw new Error('Bạn không có quyền chỉnh sửa sự kiện này.');
+    }
+    if (!isApprovedOrganizerEvent(current)) {
+      throw new Error('Sự kiện chưa được Ban quản trị duyệt/xác nhận nên chưa thể vận hành.');
+    }
+
+    const roundedMaxSlots = Math.round(parsedMaxSlots);
+    const currentRegistered = Math.max(0, Number(current.registeredCount || 0));
+    if (roundedMaxSlots < currentRegistered) {
+      throw new Error(
+        `Không thể giảm quy mô xuống dưới số vé đã đăng ký hiện tại (${currentRegistered} vé).`
+      );
+    }
+
+    const allowedStatuses = new Set(['ongoing', 'upcoming', 'paused', 'completed']);
+    const nextStatus = allowedStatuses.has(input.status) ? input.status : current.status;
+
+    const updates = sanitizeForFirestore({
+      title: safeTitle,
+      description: safeDescription,
+      bannerUrl: safeBannerUrl,
+      location: safeLocation,
+      startTime: toSafeIsoDate(input.startTime, current.startTime || nowIso),
+      endTime: toSafeIsoDate(input.endTime, current.endTime || nowIso),
+      maxSlots: roundedMaxSlots,
+      status: nextStatus,
+      ...(input.isPublic !== undefined ? { isPublic: Boolean(input.isPublic) } : {}),
+      updatedAt: nowIso,
+    });
+
+    await updateDoc(eventRef, updates);
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('không tồn tại') ||
+        err.message.includes('không có quyền') ||
+        err.message.includes('chưa được Ban quản trị') ||
+        err.message.includes('Không thể giảm') ||
+        err.message.includes('Vui lòng') ||
+        err.message.includes('Thời gian') ||
+        err.message.includes('Quy mô') ||
+        err.message.includes('dung lượng ảnh'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `events/${eventId}`);
+  }
+}
+
 export async function duplicateEvent(source: EventItem): Promise<EventItem> {
   return createEvent({
     title: `${source.title} (Bản sao)`,
@@ -1647,6 +1816,179 @@ export async function checkInByTicketCode(
     ...found,
     status: 'attended',
     checkedInAt: new Date().toISOString(),
+  };
+}
+
+export function parseScannedQrInput(rawInput: string): {
+  code: string;
+  eventId?: string;
+} {
+  const trimmed = String(rawInput ?? '').trim();
+  if (!trimmed) {
+    return { code: '' };
+  }
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { ticketCode?: unknown; eventId?: unknown };
+      if (parsed && typeof parsed === 'object') {
+        const code = String(parsed.ticketCode ?? '')
+          .trim()
+          .toUpperCase();
+        const eventId = parsed.eventId ? String(parsed.eventId).trim() : undefined;
+        if (code) {
+          return { code, eventId };
+        }
+      }
+    } catch {
+      // Fall back to treating rawInput as a plain ticket code
+    }
+  }
+  return { code: trimmed.toUpperCase() };
+}
+
+export async function organizerCheckInByTicketCode(params: {
+  event: EventItem;
+  currentUser: Pick<AppUser, 'uid' | 'email'>;
+  rawCodeInput: string;
+  eventRegistrations: RegistrationItem[];
+  allEvents?: EventItem[];
+}): Promise<OrganizerCheckInResult> {
+  const { event, currentUser, rawCodeInput, eventRegistrations, allEvents = [] } = params;
+  const nowIso = new Date().toISOString();
+
+  if (!isEventOwnedByUser(event, currentUser) || !isApprovedOrganizerEvent(event)) {
+    throw new Error(
+      'Bạn chỉ có thể check-in cho các sự kiện do chính mình tạo và đã được Admin duyệt.'
+    );
+  }
+
+  const parsed = parseScannedQrInput(rawCodeInput);
+  if (!parsed.code) {
+    return {
+      outcome: 'invalid',
+      code: '',
+      message: 'Vui lòng nhập hoặc quét mã vé hợp lệ (ví dụ: EF-XXXX-XXXX).',
+      timestamp: nowIso,
+    };
+  }
+
+  if (parsed.eventId && parsed.eventId !== event.id) {
+    const otherEv = allEvents.find((e) => e.id === parsed.eventId);
+    const otherTitle = otherEv?.title || `Sự kiện #${parsed.eventId.slice(0, 6)}`;
+    return {
+      outcome: 'wrong_event',
+      code: parsed.code,
+      otherEventTitle: otherTitle,
+      message: `Vé ${parsed.code} thuộc về sự kiện "${otherTitle}", không hợp lệ cho sự kiện "${event.title}".`,
+      timestamp: nowIso,
+    };
+  }
+
+  let found = eventRegistrations.find(
+    (r) => r.ticketCode.toUpperCase() === parsed.code || r.id.toUpperCase() === parsed.code
+  );
+
+  // Also check live Firestore directly in case local state hasn't received the latest registration yet
+  if (!found) {
+    try {
+      const { db: firestore } = requireFirebase();
+      const qSameEvent = query(
+        collection(firestore, 'registrations'),
+        where('eventId', '==', event.id),
+        where('ticketCode', '==', parsed.code)
+      );
+      const snap = await getDocs(qSameEvent);
+      if (!snap.empty) {
+        const docSnap = snap.docs[0];
+        found = normalizeRegistrationDoc(docSnap.id, docSnap.data() as Record<string, unknown>);
+      }
+    } catch {
+      // Ignore query errors and continue checking local/cross-event fallback
+    }
+  }
+
+  if (found) {
+    if (found.eventId !== event.id) {
+      const otherEv = allEvents.find((e) => e.id === found?.eventId);
+      const otherTitle = otherEv?.title || found.eventTitle || 'sự kiện khác';
+      return {
+        outcome: 'wrong_event',
+        code: found.ticketCode,
+        registration: found,
+        otherEventTitle: otherTitle,
+        message: `Vé ${found.ticketCode} thuộc về sự kiện "${otherTitle}", không hợp lệ cho sự kiện này.`,
+        timestamp: nowIso,
+      };
+    }
+
+    if (found.status === 'cancelled') {
+      return {
+        outcome: 'cancelled',
+        code: found.ticketCode,
+        registration: found,
+        message: `Vé ${found.ticketCode} (${found.guestName}) đã bị hủy trước đó và không còn hiệu lực.`,
+        timestamp: nowIso,
+      };
+    }
+
+    if (found.status === 'attended') {
+      return {
+        outcome: 'already_checked_in',
+        code: found.ticketCode,
+        registration: found,
+        message: `Vé ${found.ticketCode} (${found.guestName}) đã được check-in trước đó.`,
+        timestamp: nowIso,
+      };
+    }
+
+    await updateRegistrationStatus(found, 'attended');
+    const updatedReg: RegistrationItem = {
+      ...found,
+      status: 'attended',
+      checkedInAt: nowIso,
+    };
+    return {
+      outcome: 'success',
+      code: updatedReg.ticketCode,
+      registration: updatedReg,
+      message: `Check-in thành công cho ${updatedReg.guestName} (${updatedReg.ticketCode}).`,
+      timestamp: nowIso,
+    };
+  }
+
+  // Check if ticketCode exists in another event to give a precise "sai sự kiện" response
+  try {
+    const { db: firestore } = requireFirebase();
+    const qOther = query(
+      collection(firestore, 'registrations'),
+      where('ticketCode', '==', parsed.code)
+    );
+    const otherSnap = await getDocs(qOther);
+    if (!otherSnap.empty) {
+      const otherReg = normalizeRegistrationDoc(
+        otherSnap.docs[0].id,
+        otherSnap.docs[0].data() as Record<string, unknown>
+      );
+      const otherEv = allEvents.find((e) => e.id === otherReg.eventId);
+      const otherTitle = otherEv?.title || otherReg.eventTitle || 'sự kiện khác';
+      return {
+        outcome: 'wrong_event',
+        code: otherReg.ticketCode,
+        registration: otherReg,
+        otherEventTitle: otherTitle,
+        message: `Vé ${otherReg.ticketCode} thuộc về sự kiện "${otherTitle}", không hợp lệ cho sự kiện "${event.title}".`,
+        timestamp: nowIso,
+      };
+    }
+  } catch {
+    // Rules may restrict reading cross-event registrations; fall back safely to not_found
+  }
+
+  return {
+    outcome: 'not_found',
+    code: parsed.code,
+    message: `Không tìm thấy mã vé "${parsed.code}" trong danh sách của sự kiện "${event.title}".`,
+    timestamp: nowIso,
   };
 }
 

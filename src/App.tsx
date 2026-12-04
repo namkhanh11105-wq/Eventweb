@@ -27,7 +27,9 @@ import type {
   AppUser,
   ContactInquiry,
   EventItem,
+  EventTicketMetrics,
   FeedbackItem,
+  MyEventsTab,
   PreselectedServiceBooking,
   PublicContactInfo,
   PublicPage,
@@ -61,7 +63,7 @@ export default function App() {
   const [publicPage, setPublicPage] = useState<PublicPage>(
     initialRoute.view === 'public' ? initialRoute.page : 'discover'
   );
-  const [myEventsTab, setMyEventsTab] = useState<'registered' | 'requests'>(
+  const [myEventsTab, setMyEventsTab] = useState<MyEventsTab>(
     initialRoute.view === 'public' && initialRoute.page === 'tickets' && initialRoute.tab
       ? initialRoute.tab
       : 'registered'
@@ -76,6 +78,7 @@ export default function App() {
   const [eventsLoading, setEventsLoading] = useState(true);
   const [registrations, setRegistrations] = useState<RegistrationItem[]>([]);
   const [regCountsByEvent, setRegCountsByEvent] = useState<Record<string, number>>({});
+  const [regMetricsByEvent, setRegMetricsByEvent] = useState<Record<string, EventTicketMetrics>>({});
   const [regCountsAvailable, setRegCountsAvailable] = useState(false);
   const [users, setUsers] = useState<AppUser[]>([]);
   const [contactInquiries, setContactInquiries] = useState<ContactInquiry[]>([]);
@@ -179,7 +182,7 @@ export default function App() {
 
   function navigatePublicPage(
     page: 'discover' | 'services' | 'contact' | 'tickets',
-    tab?: 'registered' | 'requests'
+    tab?: MyEventsTab
   ) {
     const apply = () => {
       setAuthView(null);
@@ -379,8 +382,9 @@ export default function App() {
     }, handlePermissionError);
 
     const unsubFeedbacks = subscribeFeedbacks(setFeedbacks);
-    const unsubRegCounts = subscribeEventRegistrationCounts((counts, available) => {
+    const unsubRegCounts = subscribeEventRegistrationCounts((counts, available, metrics) => {
       setRegCountsByEvent(counts);
+      setRegMetricsByEvent(metrics || {});
       setRegCountsAvailable(available);
     });
 
@@ -620,6 +624,7 @@ export default function App() {
           eventsLoading={eventsLoading}
           registrations={registrations}
           regCountsByEvent={regCountsByEvent}
+          regMetricsByEvent={regMetricsByEvent}
           regCountsAvailable={regCountsAvailable}
           pendingServiceBooking={pendingServiceBooking}
           feedbacks={feedbacks}

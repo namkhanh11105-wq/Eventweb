@@ -157,6 +157,14 @@ export interface RegistrationItem {
   checkedInAt?: string | null;
 }
 
+export interface EventTicketMetrics {
+  totalTickets: number;
+  freeTickets: number;
+  paidTickets: number;
+  checkedInTickets: number;
+  grossRevenue: number;
+}
+
 export interface FeedbackItem {
   id: string;
   eventId: string;
@@ -274,5 +282,36 @@ export interface ContactInquiryInput {
   topic: string;
   message: string;
   userId?: string;
+}
+
+export type MyEventsTab = 'registered' | 'requests' | 'managing';
+
+export interface OrganizerApprovedEventUpdateInput {
+  title: string;
+  description: string;
+  bannerUrl: string;
+  location: string;
+  startTime: string;
+  endTime: string;
+  maxSlots: number;
+  status: 'ongoing' | 'upcoming' | 'paused' | 'completed';
+  isPublic?: boolean;
+}
+
+export type OrganizerCheckInOutcome =
+  | 'success'
+  | 'already_checked_in'
+  | 'wrong_event'
+  | 'cancelled'
+  | 'not_found'
+  | 'invalid';
+
+export interface OrganizerCheckInResult {
+  outcome: OrganizerCheckInOutcome;
+  code: string;
+  message: string;
+  registration?: RegistrationItem;
+  otherEventTitle?: string;
+  timestamp: string;
 }
 

@@ -1,7 +1,7 @@
-import type { PublicPage } from '../types';
+import type { MyEventsTab, PublicPage } from '../types';
 
 export type AppRoute =
-  | { view: 'public'; page: 'discover' | 'services' | 'contact' | 'tickets'; tab?: 'registered' | 'requests' }
+  | { view: 'public'; page: 'discover' | 'services' | 'contact' | 'tickets'; tab?: MyEventsTab }
   | { view: 'public'; page: 'event_detail'; eventId: string }
   | { view: 'admin' }
   | { view: 'auth'; mode: 'login' | 'register' };
@@ -17,7 +17,13 @@ export function parseRouteFromLocation(pathname: string, search = ''): AppRoute 
     return { view: 'public', page: 'contact' };
   }
   if (cleanPath === '/su-kien-cua-toi' || cleanPath === '/da-dang-ky') {
-    const tab = params.get('tab') === 'requests' ? 'requests' : 'registered';
+    const rawTab = params.get('tab');
+    const tab: MyEventsTab =
+      rawTab === 'requests'
+        ? 'requests'
+        : rawTab === 'managing'
+        ? 'managing'
+        : 'registered';
     return { view: 'public', page: 'tickets', tab };
   }
   if (cleanPath === '/to-chuc') {
@@ -45,7 +51,7 @@ export function parseRouteFromLocation(pathname: string, search = ''): AppRoute 
 export function getPathForPublicPage(
   page: PublicPage,
   eventId?: string,
-  ticketsTab?: 'registered' | 'requests'
+  ticketsTab?: MyEventsTab
 ): string {
   switch (page) {
     case 'services':
@@ -53,7 +59,9 @@ export function getPathForPublicPage(
     case 'contact':
       return '/lien-he';
     case 'tickets':
-      return ticketsTab === 'requests' ? '/su-kien-cua-toi?tab=requests' : '/su-kien-cua-toi';
+      if (ticketsTab === 'requests') return '/su-kien-cua-toi?tab=requests';
+      if (ticketsTab === 'managing') return '/su-kien-cua-toi?tab=managing';
+      return '/su-kien-cua-toi';
     case 'event_detail':
       return eventId ? `/su-kien/${encodeURIComponent(eventId)}` : '/';
     case 'discover':

@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  Coins,
   Copy,
   Download,
   Edit3,
@@ -35,10 +36,12 @@ import {
   Sparkles,
   Ticket,
   Trash2,
+  TrendingUp,
   Unlock,
   UserCheck,
   UserPlus,
   Users,
+  Wallet,
   Wrench,
   X,
 } from 'lucide-react';
@@ -95,6 +98,8 @@ import {
   exportRegistrationsToCSV,
   formatCurrencyVND,
   formatDateTimeVN,
+  formatMoneyVND,
+  formatNumberVN,
   formatShortDateVN,
   getEventCategoryMeta,
   getUserRoleMeta,
@@ -319,6 +324,13 @@ export function AdminLayout({
   const [qrInput, setQrInput] = useState('');
   const [checkingInQr, setCheckingInQr] = useState(false);
 
+  // Admin Revenue & Platform Fee filters
+  const [revEventFilter, setRevEventFilter] = useState<string>('all');
+  const [revRegStatusFilter, setRevRegStatusFilter] = useState<
+    'active' | 'confirmed' | 'attended' | 'cancelled' | 'all'
+  >('active');
+  const [revTicketTypeFilter, setRevTicketTypeFilter] = useState<'all' | 'paid' | 'free'>('all');
+
   // Public Contact Form state
   const [contactForm, setContactForm] = useState({
     organizationName: publicContact.organizationName,
@@ -452,6 +464,168 @@ export function AdminLayout({
       }))
       .filter((d) => d.value > 0);
   }, [events, registrations]);
+
+  const adminRevenueAnalytics = useMemo(() => {
+    const eventMap = new Map<string, EventItem>();
+    for (const ev of events) {
+      eventMap.set(ev.id, ev);
+    }
+
+    interface EventRevenueRow {
+      eventId: string;
+      eventTitle: string;
+      organizer: string;
+      isPaidEvent: boolean;
+      unitPrice: number;
+      feePercent: number;
+      orderCount: number;
+      totalTickets: number;
+      paidTickets: number;
+      freeTickets: number;
+      grossRevenue: number;
+      platformFee: number;
+      organizerNet: number;
+      cancelledValue: number;
+    }
+
+    const perEventMap = new Map<string, EventRevenueRow>();
+
+    const ensureRow = (eventId: string, fallbackTitle: string): EventRevenueRow => {
+      const existing = perEventMap.get(eventId);
+      if (existing) return existing;
+      const ev = eventMap.get(eventId);
+      const evPaid = ev ? isEventPaid(ev) : false;
+      const unitPrice = evPaid && ev ? Math.max(0, Math.round(Number(ev.ticketPrice || 0))) : 0;
+      const feePercent = ev
+        ? evPaid
+          ? Number.isFinite(Number(ev.platformFeePercent))
+            ? Number(ev.platformFeePercent)
+            : PLATFORM_SERVICE_FEE_PERCENT
+          : 0
+        : PLATFORM_SERVICE_FEE_PERCENT;
+      const created: EventRevenueRow = {
+        eventId,
+        eventTitle: ev?.title || fallbackTitle || 'Sự kiện không xác định',
+        organizer: ev?.organizer || 'EventFlow',
+        isPaidEvent: evPaid,
+        unitPrice,
+        feePercent,
+        orderCount: 0,
+        totalTickets: 0,
+        paidTickets: 0,
+        freeTickets: 0,
+        grossRevenue: 0,
+        platformFee: 0,
+        organizerNet: 0,
+        cancelledValue: 0,
+      };
+      perEventMap.set(eventId, created);
+      return created;
+    };
+
+    if (revRegStatusFilter === 'active' || revRegStatusFilter === 'all') {
+      for (const ev of events) {
+        if (revEventFilter !== 'all' && ev.id !== revEventFilter) continue;
+        const evPaid = isEventPaid(ev);
+        if (revTicketTypeFilter === 'paid' && !evPaid) continue;
+        if (revTicketTypeFilter === 'free' && evPaid) continue;
+        ensureRow(ev.id, ev.title);
+      }
+    }
+
+    let totalGrossRevenue = 0;
+    let totalPlatformFee = 0;
+    let totalOrganizerNet = 0;
+    let totalTickets = 0;
+    let paidTickets = 0;
+    let freeTickets = 0;
+    let orderCount = 0;
+    let paidOrderCount = 0;
+    let cancelledValueTotal = 0;
+
+    for (const r of registrations) {
+      if (revEventFilter !== 'all' && r.eventId !== revEventFilter) continue;
+      if (revRegStatusFilter === 'active' && r.status === 'cancelled') continue;
+      if (revRegStatusFilter === 'confirmed' && r.status !== 'confirmed') continue;
+      if (revRegStatusFilter === 'attended' && r.status !== 'attended') continue;
+      if (revRegStatusFilter === 'cancelled' && r.status !== 'cancelled') continue;
+
+      const rawQty = Number(r.ticketQuantity ?? 1);
+      const qty = Number.isFinite(rawQty) && rawQty > 0 ? Math.round(rawQty) : 1;
+      const rawUnit = Number(r.unitPrice ?? 0);
+      const safeUnit = Number.isFinite(rawUnit) && rawUnit > 0 ? Math.round(rawUnit) : 0;
+      const rawTotal = Number(r.totalAmount ?? safeUnit * qty);
+      const safeTotal = Number.isFinite(rawTotal) && rawTotal > 0 ? Math.round(rawTotal) : 0;
+      const orderIsPaid = r.ticketType === 'paid' || safeTotal > 0;
+
+      if (revTicketTypeFilter === 'paid' && !orderIsPaid) continue;
+      if (revTicketTypeFilter === 'free' && orderIsPaid) continue;
+
+      const isRealized = r.status !== 'cancelled' && r.paymentStatus !== 'refunded';
+      const ev = eventMap.get(r.eventId);
+      const feePercent = orderIsPaid
+        ? ev && Number.isFinite(Number(ev.platformFeePercent))
+          ? Number(ev.platformFeePercent)
+          : PLATFORM_SERVICE_FEE_PERCENT
+        : 0;
+
+      const gross = isRealized && orderIsPaid ? safeTotal : 0;
+      const platformFee = gross > 0 ? Math.round((gross * feePercent) / 100) : 0;
+      const organizerNet = Math.max(0, gross - platformFee);
+      const cancelledVal = !isRealized && orderIsPaid ? safeTotal : 0;
+
+      orderCount += 1;
+      if (orderIsPaid && isRealized) paidOrderCount += 1;
+      totalTickets += qty;
+      if (orderIsPaid) paidTickets += qty;
+      else freeTickets += qty;
+      totalGrossRevenue += gross;
+      totalPlatformFee += platformFee;
+      totalOrganizerNet += organizerNet;
+      cancelledValueTotal += cancelledVal;
+
+      const row = ensureRow(r.eventId, r.eventTitle);
+      row.orderCount += 1;
+      row.totalTickets += qty;
+      if (orderIsPaid) row.paidTickets += qty;
+      else row.freeTickets += qty;
+      row.grossRevenue += gross;
+      row.platformFee += platformFee;
+      row.organizerNet += organizerNet;
+      row.cancelledValue += cancelledVal;
+    }
+
+    const eventRows = Array.from(perEventMap.values()).sort((a, b) => {
+      if (b.grossRevenue !== a.grossRevenue) return b.grossRevenue - a.grossRevenue;
+      if (b.paidTickets !== a.paidTickets) return b.paidTickets - a.paidTickets;
+      if (b.totalTickets !== a.totalTickets) return b.totalTickets - a.totalTickets;
+      return a.eventTitle.localeCompare(b.eventTitle, 'vi');
+    });
+
+    const chartData = eventRows
+      .filter((row) => row.grossRevenue > 0 || row.platformFee > 0)
+      .slice(0, 6)
+      .map((row) => ({
+        name: row.eventTitle.length > 16 ? `${row.eventTitle.slice(0, 16)}…` : row.eventTitle,
+        gross: row.grossRevenue,
+        platformFee: row.platformFee,
+        organizerNet: row.organizerNet,
+      }));
+
+    return {
+      totalGrossRevenue,
+      totalPlatformFee,
+      totalOrganizerNet,
+      totalTickets,
+      paidTickets,
+      freeTickets,
+      orderCount,
+      paidOrderCount,
+      cancelledValueTotal,
+      eventRows,
+      chartData,
+    };
+  }, [events, registrations, revEventFilter, revRegStatusFilter, revTicketTypeFilter]);
 
   const filteredEvents = useMemo(() => {
     const q = eventSearch.trim().toLowerCase();
@@ -1648,6 +1822,372 @@ export function AdminLayout({
                       <ArrowRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-rose-600 dark:group-hover:text-rose-400 group-hover:translate-x-0.5 transition-all shrink-0" />
                     </div>
                   </button>
+                </div>
+              </div>
+
+              {/* Admin Ticket Revenue & Platform Fee Statistics Section */}
+              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-5 sm:p-6 space-y-5">
+                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Coins className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      <span>Thống kê Doanh thu Vé &amp; Phí Tổ chức Hệ thống</span>
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Đối chiếu tổng giá trị tiền vé và phí nền tảng ({PLATFORM_SERVICE_FEE_PERCENT}%) từ dữ liệu đơn đăng ký thực tế trên Cloud Firestore
+                    </p>
+                  </div>
+
+                  {/* Reconciliation Filters */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Lọc doanh thu theo sự kiện"
+                      value={revEventFilter}
+                      onChange={(e) => setRevEventFilter(e.target.value)}
+                      className="px-3 py-1.5 text-xs bg-white dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 max-w-[220px]"
+                    >
+                      <option value="all">Tất cả sự kiện ({events.length})</option>
+                      {events.map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          {ev.title}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="Lọc doanh thu theo trạng thái đơn"
+                      value={revRegStatusFilter}
+                      onChange={(e) =>
+                        setRevRegStatusFilter(
+                          e.target.value as 'active' | 'confirmed' | 'attended' | 'cancelled' | 'all'
+                        )
+                      }
+                      className="px-3 py-1.5 text-xs bg-white dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
+                    >
+                      <option value="active">Đơn hợp lệ (Chưa hủy)</option>
+                      <option value="confirmed">Đã xác nhận</option>
+                      <option value="attended">Đã Check-in</option>
+                      <option value="cancelled">Đã hủy / Hoàn tiền</option>
+                      <option value="all">Tất cả trạng thái</option>
+                    </select>
+
+                    <select
+                      aria-label="Lọc doanh thu theo loại vé"
+                      value={revTicketTypeFilter}
+                      onChange={(e) =>
+                        setRevTicketTypeFilter(e.target.value as 'all' | 'paid' | 'free')
+                      }
+                      className="px-3 py-1.5 text-xs bg-white dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
+                    >
+                      <option value="all">Tất cả loại vé</option>
+                      <option value="paid">Chỉ vé có phí</option>
+                      <option value="free">Chỉ vé miễn phí</option>
+                    </select>
+
+                    {(revEventFilter !== 'all' ||
+                      revRegStatusFilter !== 'active' ||
+                      revTicketTypeFilter !== 'all') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRevEventFilter('all');
+                          setRevRegStatusFilter('active');
+                          setRevTicketTypeFilter('all');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Đặt lại</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 4 Financial KPI Summary Cards */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                  <div className="rounded-xl p-4 bg-indigo-50/75 dark:bg-indigo-500/10 border border-indigo-200/80 dark:border-indigo-400/25">
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                      <span>Tổng giá trị tiền vé</span>
+                      <Wallet className="w-4 h-4 shrink-0" />
+                    </div>
+                    <p className="mt-1.5 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                      {formatMoneyVND(adminRevenueAnalytics.totalGrossRevenue)}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                      {formatNumberVN(adminRevenueAnalytics.paidOrderCount)} đơn có phí hợp lệ
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl p-4 bg-emerald-50/75 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-400/25">
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                      <span>Phí tổ chức / nền tảng thu</span>
+                      <TrendingUp className="w-4 h-4 shrink-0" />
+                    </div>
+                    <p className="mt-1.5 text-2xl font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                      {formatMoneyVND(adminRevenueAnalytics.totalPlatformFee)}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                      Mức phí nền tảng tiêu chuẩn {PLATFORM_SERVICE_FEE_PERCENT}%
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl p-4 bg-sky-50/75 dark:bg-sky-500/10 border border-sky-200/80 dark:border-sky-400/25">
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-sky-700 dark:text-sky-300">
+                      <span>Thực nhận Người tổ chức</span>
+                      <Coins className="w-4 h-4 shrink-0" />
+                    </div>
+                    <p className="mt-1.5 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                      {formatMoneyVND(adminRevenueAnalytics.totalOrganizerNet)}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                      Tổng tiền vé sau trừ phí tổ chức
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl p-4 bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200 dark:border-white/10">
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-600 dark:text-slate-400">
+                      <span>Tổng số vé ghi nhận</span>
+                      <Ticket className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                    </div>
+                    <p className="mt-1.5 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                      {formatNumberVN(adminRevenueAnalytics.totalTickets)}{' '}
+                      <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+                        vé
+                      </span>
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {formatNumberVN(adminRevenueAnalytics.paidTickets)} có phí ·{' '}
+                      {formatNumberVN(adminRevenueAnalytics.freeTickets)} miễn phí
+                    </p>
+                  </div>
+                </div>
+
+                {adminRevenueAnalytics.cancelledValueTotal > 0 && (
+                  <div className="px-3.5 py-2.5 rounded-lg bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-400/30 text-xs text-amber-800 dark:text-amber-200 tabular-nums">
+                    Lưu ý đối soát: Có{' '}
+                    <span className="font-semibold">
+                      {formatMoneyVND(adminRevenueAnalytics.cancelledValueTotal)}
+                    </span>{' '}
+                    giá trị đơn vé đã hủy/hoàn tiền trong tập lọc và không được tính vào doanh thu thực tế.
+                  </div>
+                )}
+
+                {/* Revenue & Fee BarChart + Event Reconciliation Table */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                  <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-slate-950/40 p-4 flex flex-col justify-between">
+                    <div className="mb-3">
+                      <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                        Biểu đồ Doanh thu &amp; Phí nền tảng theo sự kiện
+                      </h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Top sự kiện có doanh thu vé cao nhất theo bộ lọc hiện tại
+                      </p>
+                    </div>
+                    {adminRevenueAnalytics.chartData.length === 0 ? (
+                      <div className="h-56 flex flex-col items-center justify-center text-center px-4">
+                        <Coins className="w-8 h-8 text-slate-300 dark:text-slate-600 mb-2" />
+                        <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                          Chưa có dữ liệu doanh thu vé có phí
+                        </p>
+                        <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
+                          Khi có đơn vé có phí hợp lệ, biểu đồ đối chiếu doanh thu và phí nền tảng sẽ hiển thị tại đây.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="h-60 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            data={adminRevenueAnalytics.chartData}
+                            margin={{ top: 8, right: 8, left: 4, bottom: 0 }}
+                          >
+                            <CartesianGrid
+                              strokeDasharray="3 3"
+                              stroke={isDark ? 'rgba(255,255,255,0.1)' : '#E2E8F0'}
+                              vertical={false}
+                            />
+                            <XAxis
+                              dataKey="name"
+                              tick={{ fontSize: 10, fill: isDark ? '#94A3B8' : '#64748B' }}
+                              axisLine={{ stroke: isDark ? 'rgba(255,255,255,0.12)' : '#E2E8F0' }}
+                              tickLine={false}
+                            />
+                            <YAxis
+                              tick={{ fontSize: 10, fill: isDark ? '#94A3B8' : '#64748B' }}
+                              axisLine={false}
+                              tickLine={false}
+                              tickFormatter={(val: number) =>
+                                val >= 1000000
+                                  ? `${(val / 1000000).toFixed(1)}tr`
+                                  : val >= 1000
+                                  ? `${Math.round(val / 1000)}k`
+                                  : String(val)
+                              }
+                            />
+                            <Tooltip
+                              formatter={(value) => formatMoneyVND(Number(value ?? 0))}
+                              contentStyle={{
+                                backgroundColor: isDark ? '#0F172A' : '#FFFFFF',
+                                borderColor: isDark ? 'rgba(255,255,255,0.15)' : '#E2E8F0',
+                                color: isDark ? '#F8FAFC' : '#0F172A',
+                                borderRadius: '8px',
+                                fontSize: '12px',
+                              }}
+                              itemStyle={{ color: isDark ? '#E2E8F0' : '#0F172A' }}
+                              labelStyle={{ color: isDark ? '#F8FAFC' : '#0F172A', fontWeight: 600 }}
+                            />
+                            <Bar
+                              dataKey="gross"
+                              name="Tổng tiền vé"
+                              fill="#4F46E5"
+                              radius={[4, 4, 0, 0]}
+                            />
+                            <Bar
+                              dataKey="platformFee"
+                              name="Phí tổ chức (5%)"
+                              fill="#10B981"
+                              radius={[4, 4, 0, 0]}
+                            />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-white/10 overflow-hidden flex flex-col">
+                    <div className="px-4 py-3 bg-slate-50/70 dark:bg-slate-950/60 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                        Bảng đối chiếu theo sự kiện ({adminRevenueAnalytics.eventRows.length})
+                      </h3>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {formatNumberVN(adminRevenueAnalytics.orderCount)} đơn phù hợp
+                      </span>
+                    </div>
+
+                    {adminRevenueAnalytics.eventRows.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                        Không có dữ liệu vé hoặc sự kiện nào khớp với bộ lọc hiện tại.
+                      </div>
+                    ) : (
+                      <>
+                        {/* Desktop Table */}
+                        <div className="hidden md:block overflow-x-auto max-h-72 overflow-y-auto">
+                          <table className="w-full text-left border-collapse">
+                            <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 z-10 border-b border-slate-200 dark:border-white/10">
+                              <tr className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                <th className="py-2.5 px-3">Sự kiện</th>
+                                <th className="py-2.5 px-3 text-right">Số vé</th>
+                                <th className="py-2.5 px-3 text-right">Tổng tiền vé</th>
+                                <th className="py-2.5 px-3 text-right">Phí nền tảng</th>
+                                <th className="py-2.5 px-3 text-right">Thực nhận BTC</th>
+                                <th className="py-2.5 px-3 text-right">Đơn vé</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
+                              {adminRevenueAnalytics.eventRows.map((row) => (
+                                <tr
+                                  key={row.eventId}
+                                  className="hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
+                                >
+                                  <td className="py-2.5 px-3 max-w-[210px]">
+                                    <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                      {row.eventTitle}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                      {row.organizer} ·{' '}
+                                      {row.isPaidEvent ? formatMoneyVND(row.unitPrice) : 'Miễn phí'}
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                                    <div className="font-semibold text-slate-900 dark:text-white">
+                                      {formatNumberVN(row.totalTickets)} vé
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                      {row.paidTickets} phí · {row.freeTickets} 0đ
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-semibold text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
+                                    {formatMoneyVND(row.grossRevenue)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                                    {formatMoneyVND(row.platformFee)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-medium text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
+                                    {formatMoneyVND(row.organizerNet)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        runAdminTransition(() => {
+                                          setRegEventFilter(row.eventId);
+                                          setSection('registrations');
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 rounded-md cursor-pointer"
+                                    >
+                                      <span>Xem đơn</span>
+                                      <ArrowRight className="w-3 h-3" />
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {/* Mobile Card List */}
+                        <div className="md:hidden divide-y divide-slate-100 dark:divide-white/10">
+                          {adminRevenueAnalytics.eventRows.map((row) => (
+                            <div key={row.eventId} className="p-3.5 space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                    {row.eventTitle}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {row.organizer} ·{' '}
+                                    {row.isPaidEvent ? formatMoneyVND(row.unitPrice) : 'Miễn phí'}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    runAdminTransition(() => {
+                                      setRegEventFilter(row.eventId);
+                                      setSection('registrations');
+                                    })
+                                  }
+                                  className="shrink-0 px-2 py-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/15 rounded-md cursor-pointer"
+                                >
+                                  Xem đơn
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-slate-100 dark:border-white/10 text-[11px]">
+                                <div>
+                                  <div className="text-slate-500 dark:text-slate-400">Số vé</div>
+                                  <div className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                                    {formatNumberVN(row.totalTickets)} vé
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-500 dark:text-slate-400">Tiền vé</div>
+                                  <div className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                                    {formatMoneyVND(row.grossRevenue)}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-500 dark:text-slate-400">Phí thu</div>
+                                  <div className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                    {formatMoneyVND(row.platformFee)}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
 

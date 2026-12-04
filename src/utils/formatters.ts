@@ -879,6 +879,14 @@ export function formatCurrencyVND(
   return `${new Intl.NumberFormat('vi-VN').format(Math.round(amount))}đ`;
 }
 
+export function formatMoneyVND(amount?: number | null): string {
+  const safe = Number(amount ?? 0);
+  if (!Number.isFinite(safe) || safe <= 0) {
+    return '0đ';
+  }
+  return `${new Intl.NumberFormat('vi-VN').format(Math.round(safe))}đ`;
+}
+
 export function formatNumberVN(value: number): string {
   if (!Number.isFinite(value)) return '0';
   return new Intl.NumberFormat('vi-VN').format(Math.round(value));
