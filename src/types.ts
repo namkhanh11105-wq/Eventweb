@@ -8,6 +8,7 @@ export interface AppUser {
   email: string;
   phone: string;
   role: UserRole;
+  roles?: UserRole[];
   status?: UserAccountStatus;
   lockedReason?: string;
   lockedAt?: string;
@@ -88,6 +89,17 @@ export interface EventGalleryImage {
 export type TicketType = 'free' | 'paid';
 export type PaymentStatus = 'free' | 'paid' | 'pending' | 'refunded';
 
+export interface TicketTier {
+  id: string;
+  name: string;
+  price: number;
+  maxSlots: number;
+  soldCount: number;
+  saleStartTime?: string;
+  saleEndTime?: string;
+  description?: string;
+}
+
 export interface EventItem {
   id: string;
   title: string;
@@ -102,10 +114,12 @@ export interface EventItem {
   checkedInCount?: number;
   ticketType?: TicketType;
   ticketPrice?: number;
+  ticketTiers?: TicketTier[];
   platformFeePercent?: number;
   platformFeeAmount?: number;
   status: EventStatus;
   planningStatus: PlanningStatus;
+  rejectionReason?: string;
   isPublic: boolean;
   category: EventCategory | string;
   organizer: string;
@@ -132,7 +146,7 @@ export interface PreselectedServiceBooking {
   packageTitle?: string;
 }
 
-export type RegistrationStatus = 'pending' | 'confirmed' | 'attended' | 'cancelled';
+export type RegistrationStatus = 'pending' | 'confirmed' | 'attended' | 'checked_in' | 'cancelled';
 
 export interface RegistrationItem {
   id: string;
@@ -146,6 +160,8 @@ export interface RegistrationItem {
   ticketCode: string;
   ticketQuantity?: number;
   ticketType?: TicketType;
+  ticketTierId?: string;
+  ticketTierName?: string;
   unitPrice?: number;
   totalAmount?: number;
   paymentStatus?: PaymentStatus;
@@ -155,6 +171,8 @@ export interface RegistrationItem {
   status: RegistrationStatus;
   registeredAt: string;
   checkedInAt?: string | null;
+  cancelledAt?: string | null;
+  cancelledBy?: string;
 }
 
 export interface EventTicketMetrics {
@@ -198,10 +216,12 @@ export interface EventFormInput {
   maxSlots: number;
   ticketType?: TicketType;
   ticketPrice?: number;
+  ticketTiers?: TicketTier[];
   platformFeePercent?: number;
   platformFeeAmount?: number;
   status: EventStatus;
   planningStatus?: PlanningStatus;
+  rejectionReason?: string;
   isPublic?: boolean;
   category: EventCategory | string;
   organizer: string;
@@ -230,6 +250,7 @@ export interface OrganizerEventRequestInput {
   maxSlots: number;
   ticketType?: TicketType;
   ticketPrice?: number;
+  ticketTiers?: TicketTier[];
   platformFeePercent?: number;
   platformFeeAmount?: number;
   description: string;
@@ -252,6 +273,8 @@ export interface RegistrationInput {
   guestPhone: string;
   note: string;
   ticketQuantity?: number;
+  ticketTierId?: string;
+  ticketTierName?: string;
   paymentConfirmed?: boolean;
   paymentMethod?: string;
   transactionRef?: string;
@@ -294,6 +317,7 @@ export interface OrganizerApprovedEventUpdateInput {
   startTime: string;
   endTime: string;
   maxSlots: number;
+  ticketTiers?: TicketTier[];
   status: 'ongoing' | 'upcoming' | 'paused' | 'completed';
   isPublic?: boolean;
 }
@@ -314,4 +338,58 @@ export interface OrganizerCheckInResult {
   otherEventTitle?: string;
   timestamp: string;
 }
+
+export type WaitlistStatus = 'waiting' | 'notified' | 'converted' | 'cancelled';
+
+export interface WaitlistEntry {
+  id: string;
+  eventId: string;
+  eventTitle: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  userPhone: string;
+  ticketTierId?: string;
+  ticketTierName?: string;
+  status: WaitlistStatus;
+  createdAt: string;
+  notifiedAt?: string | null;
+}
+
+export type NotificationType = 'waitlist_spot_available' | 'event_rejected' | 'event_approved' | 'system';
+
+export interface UserNotification {
+  id: string;
+  userId: string;
+  eventId?: string;
+  eventTitle?: string;
+  type: NotificationType;
+  title: string;
+  message: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export type AuditLogAction =
+  | 'approve_event'
+  | 'reject_event'
+  | 'update_planning_status'
+  | 'cancel_ticket'
+  | 'update_user_role'
+  | 'update_user_status';
+
+export interface AuditLogItem {
+  id: string;
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  action: AuditLogAction;
+  targetType: 'event' | 'registration' | 'user';
+  targetId: string;
+  targetTitle: string;
+  reason?: string;
+  details?: string;
+  createdAt: string;
+}
+
 

@@ -1,19 +1,24 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { QRCodeSVG } from 'qrcode.react';
+import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
   BarChart3,
+  Bell,
   Bookmark,
   Calendar,
-  CalendarDays,
+  CalendarPlus,
   Check,
+  CheckCheck,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Coins,
   Copy,
+  Download,
   Edit3,
   Layers,
   Loader2,
@@ -21,6 +26,7 @@ import {
   LogIn,
   LogOut,
   MapPin,
+  Maximize2,
   Menu,
   MessageSquare,
   Plus,
@@ -52,11 +58,15 @@ import {
   createOrganizerEventRequest,
   isApprovedOrganizerEvent,
   isEventOwnedByUser,
+  leaveEventWaitlist,
+  markAllNotificationsRead,
+  markNotificationRead,
   submitFeedback,
   updatePendingOrganizerEventRequest,
   updateRegistrationStatus,
 } from '../services/dataService';
 import { AccountMenuDropdown } from './AccountMenuDropdown';
+import { BrandLogo } from './BrandLogo';
 import { ConfirmModal } from './ConfirmModal';
 import { ContactPage } from './ContactPage';
 import { EventBanner } from './EventBanner';
@@ -70,6 +80,7 @@ import {
 } from './EventServiceSelector';
 import { LumaFloatingHero } from './LumaFloatingHero';
 import { TicketPricingConfigPanel } from './TicketPricingConfigPanel';
+import { QrZoomModal } from './QrZoomModal';
 import {
   AnimatedModal,
   AnimatedNumber,
@@ -101,8 +112,10 @@ import {
   formatNumberVN,
   formatShortDateVN,
   getEventCategoryMeta,
+  getEventDisplayPriceInfo,
   getUserRoleMeta,
   isEventPaid,
+  isRegistrationCheckedIn,
   matchesEventCategoryFilter,
   normalizeEventCategory,
   PAYMENT_STATUS_META,
@@ -114,6 +127,13 @@ import {
   SYSTEM_SERVICE_CATALOG,
   toDatetimeLocalValue,
 } from '../utils/formatters';
+import {
+  buildGoogleCalendarUrl,
+  downloadTicketAsPng,
+  matchesEventTimeFilter,
+  type DiscoverPriceFilter,
+  type DiscoverTimeFilter,
+} from '../utils/ticketActions';
 import type {
   AppUser,
   EventGalleryImage,
@@ -128,7 +148,10 @@ import type {
   PublicContactInfo,
   PublicPage,
   RegistrationItem,
+  TicketTier,
   TicketType,
+  UserNotification,
+  WaitlistEntry,
 } from '../types';
 
 function defaultRequestStartDatetime(daysAhead: number, hour: number): string {
@@ -156,6 +179,8 @@ interface UserLayoutProps {
   pendingServiceBooking?: PreselectedServiceBooking | null;
   feedbacks: FeedbackItem[];
   publicContact: PublicContactInfo;
+  userWaitlist?: WaitlistEntry[];
+  userNotifications?: UserNotification[];
   permissionWarning?: string | null;
   adminBadgeCount?: number;
   theme: AppTheme;
@@ -205,6 +230,8 @@ export function UserLayout({
   pendingServiceBooking,
   feedbacks,
   publicContact,
+  userWaitlist = [],
+  userNotifications = [],
   permissionWarning,
   adminBadgeCount = 0,
   theme,
@@ -223,9 +250,28 @@ export function UserLayout({
 }: UserLayoutProps) {
   const [statusFilter, setStatusFilter] = useState<'all' | EventStatus>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [timeFilter, setTimeFilter] = useState<DiscoverTimeFilter>('all');
+  const [priceFilter, setPriceFilter] = useState<DiscoverPriceFilter>('all');
+  const [onlyAvailableToggle, setOnlyAvailableToggle] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [organizerRevFilter, setOrganizerRevFilter] = useState<'all' | 'paid' | 'free'>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   const [isTransitioningOut, setIsTransitioningOut] = useState(false);
   const transitionTimerRef = useRef<number | null>(null);
@@ -235,6 +281,11 @@ export function UserLayout({
   const [confirmCancelTicketReg, setConfirmCancelTicketReg] = useState<RegistrationItem | null>(
     null
   );
+  const [zoomQrReg, setZoomQrReg] = useState<RegistrationItem | null>(null);
+  const [downloadingTicketId, setDownloadingTicketId] = useState<string | null>(null);
+  const ticketQrCanvasMapRef = useRef<Record<string, HTMLCanvasElement | null>>({});
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [leavingWaitlistId, setLeavingWaitlistId] = useState<string | null>(null);
   const [copiedRegId, setCopiedRegId] = useState<string | null>(null);
   const [feedbackReg, setFeedbackReg] = useState<RegistrationItem | null>(null);
   const lastFeedbackRegRef = useRef<RegistrationItem | null>(null);
@@ -274,6 +325,7 @@ export function UserLayout({
   const [reqMaxSlots, setReqMaxSlots] = useState(100);
   const [reqTicketType, setReqTicketType] = useState<TicketType>('free');
   const [reqTicketPrice, setReqTicketPrice] = useState(0);
+  const [reqTicketTiers, setReqTicketTiers] = useState<TicketTier[]>([]);
   const [reqDescription, setReqDescription] = useState('');
   const [reqBannerUrl, setReqBannerUrl] = useState('');
   const [reqGalleryImages, setReqGalleryImages] = useState<EventGalleryImage[]>([]);
@@ -857,6 +909,9 @@ export function UserLayout({
     if (
       statusFilter !== 'all' ||
       categoryFilter !== 'all' ||
+      timeFilter !== 'all' ||
+      priceFilter !== 'all' ||
+      onlyAvailableToggle ||
       searchQuery.trim() !== ''
     ) {
       return null;
@@ -866,13 +921,30 @@ export function UserLayout({
       publicEvents.find((e) => e.status === 'ongoing') ||
       null
     );
-  }, [publicEvents, statusFilter, categoryFilter, searchQuery]);
+  }, [
+    publicEvents,
+    statusFilter,
+    categoryFilter,
+    timeFilter,
+    priceFilter,
+    onlyAvailableToggle,
+    searchQuery,
+  ]);
 
   const filteredEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return publicEvents.filter((ev) => {
       if (statusFilter !== 'all' && ev.status !== statusFilter) return false;
       if (!matchesEventCategoryFilter(ev.category, categoryFilter)) return false;
+      if (!matchesEventTimeFilter(ev.startTime, timeFilter)) return false;
+      const evPaid = isEventPaid(ev);
+      if (priceFilter === 'free' && evPaid) return false;
+      if (priceFilter === 'paid' && !evPaid) return false;
+      if (onlyAvailableToggle) {
+        const isOpen = ev.status === 'ongoing' || ev.status === 'upcoming';
+        const remaining = Math.max(0, ev.maxSlots - getLiveRegisteredCount(ev));
+        if (!isOpen || remaining <= 0) return false;
+      }
       if (!q) return true;
       return (
         ev.title.toLowerCase().includes(q) ||
@@ -881,7 +953,27 @@ export function UserLayout({
         ev.organizer.toLowerCase().includes(q)
       );
     });
-  }, [publicEvents, statusFilter, categoryFilter, searchQuery]);
+  }, [
+    publicEvents,
+    statusFilter,
+    categoryFilter,
+    timeFilter,
+    priceFilter,
+    onlyAvailableToggle,
+    searchQuery,
+    regCountsAvailable,
+    regCountsByEvent,
+  ]);
+
+  const unreadNotifications = useMemo(
+    () => userNotifications.filter((n) => !n.read),
+    [userNotifications]
+  );
+
+  const activeUserWaitlist = useMemo(
+    () => userWaitlist.filter((w) => w.status === 'waiting' || w.status === 'notified'),
+    [userWaitlist]
+  );
 
   function toggleSaveEvent(eventId: string) {
     setSavedEventIds((prev) => {
@@ -894,6 +986,9 @@ export function UserLayout({
   function resetAllFilters() {
     setStatusFilter('all');
     setCategoryFilter('all');
+    setTimeFilter('all');
+    setPriceFilter('all');
+    setOnlyAvailableToggle(false);
     setSearchQuery('');
   }
 
@@ -962,6 +1057,7 @@ export function UserLayout({
     setReqMaxSlots(100);
     setReqTicketType('free');
     setReqTicketPrice(0);
+    setReqTicketTiers([]);
     setReqDescription('');
     setReqBannerUrl('');
     setReqGalleryImages([]);
@@ -980,7 +1076,7 @@ export function UserLayout({
   }
 
   function openEditRequestForm(ev: EventItem) {
-    if (ev.planningStatus !== 'pending_review') {
+    if (ev.planningStatus !== 'pending_review' && ev.planningStatus !== 'rejected') {
       onNotify(
         'Yêu cầu đã được Ban quản trị tiếp nhận xử lý nên không thể chỉnh sửa.',
         'error'
@@ -1021,6 +1117,11 @@ export function UserLayout({
     const evPaid = isEventPaid(ev);
     setReqTicketType(evPaid ? 'paid' : 'free');
     setReqTicketPrice(evPaid ? Math.round(Number(ev.ticketPrice || 0)) : 0);
+    setReqTicketTiers(
+      evPaid && Array.isArray(ev.ticketTiers) && ev.ticketTiers.length > 0
+        ? ev.ticketTiers.map((t) => ({ ...t }))
+        : []
+    );
     setReqDescription(ev.description);
     setReqBannerUrl(ev.bannerUrl || '');
     setReqGalleryImages(
@@ -1097,20 +1198,62 @@ export function UserLayout({
         ? reqCustomCategory.trim()
         : reqCategory || EVENT_CATEGORIES[0];
 
-    const safeMaxSlots = Number(reqMaxSlots);
+    const hasMultiTiers = reqTicketType === 'paid' && reqTicketTiers.length > 0;
+    let safeMaxSlots = Number(reqMaxSlots);
+    let resolvedUnitPrice = Number(reqTicketPrice);
+    let normalizedTiers: TicketTier[] = [];
+
+    if (hasMultiTiers) {
+      for (let i = 0; i < reqTicketTiers.length; i += 1) {
+        const tier = reqTicketTiers[i];
+        if (!tier.name.trim()) {
+          failRequestValidation(`Vui lòng nhập tên cho hạng vé #${i + 1}.`);
+          return;
+        }
+        if (!Number.isFinite(Number(tier.price)) || Number(tier.price) < 1000) {
+          failRequestValidation(
+            `Giá vé hạng "${tier.name}" phải tối thiểu 1.000đ.`
+          );
+          return;
+        }
+        if (!Number.isFinite(Number(tier.maxSlots)) || Number(tier.maxSlots) < 1) {
+          failRequestValidation(
+            `Số lượng vé tối đa cho hạng "${tier.name}" phải ít nhất là 1.`
+          );
+          return;
+        }
+      }
+      normalizedTiers = reqTicketTiers.map((t, idx) => ({
+        id: t.id || `tier-${Date.now()}-${idx}`,
+        name: t.name.trim(),
+        price: Math.round(Number(t.price)),
+        maxSlots: Math.round(Number(t.maxSlots)),
+        soldCount: Math.max(0, Math.round(Number(t.soldCount || 0))),
+        description: (t.description || '').trim(),
+        ...(t.saleStartTime ? { saleStartTime: t.saleStartTime } : {}),
+        ...(t.saleEndTime ? { saleEndTime: t.saleEndTime } : {}),
+      }));
+      safeMaxSlots = normalizedTiers.reduce((acc, t) => acc + t.maxSlots, 0);
+      resolvedUnitPrice = Math.min(...normalizedTiers.map((t) => t.price));
+    }
+
     if (!Number.isFinite(safeMaxSlots) || safeMaxSlots < 10) {
-      failRequestValidation('Quy mô vé / chỗ tối đa cần tối thiểu 10 người.');
+      failRequestValidation('Tổng quy mô vé / chỗ tối đa cần tối thiểu 10 người.');
       return;
     }
 
-    if (reqTicketType === 'paid' && (!Number.isFinite(reqTicketPrice) || reqTicketPrice < 1000)) {
+    if (
+      reqTicketType === 'paid' &&
+      !hasMultiTiers &&
+      (!Number.isFinite(resolvedUnitPrice) || resolvedUnitPrice < 1000)
+    ) {
       failRequestValidation('Vui lòng nhập giá vé tối thiểu 1.000đ cho sự kiện có phí.');
       return;
     }
 
     const pricingBreakdown = calculateTicketFeeBreakdown(
       reqTicketType,
-      reqTicketPrice,
+      resolvedUnitPrice,
       Math.round(safeMaxSlots)
     );
 
@@ -1156,6 +1299,7 @@ export function UserLayout({
       ticketPrice: reqTicketType === 'paid' ? pricingBreakdown.ticketPrice : 0,
       platformFeePercent: pricingBreakdown.feePercent,
       platformFeeAmount: pricingBreakdown.feeAmountPerTicket,
+      ticketTiers: hasMultiTiers ? normalizedTiers : [],
       description: reqDescription.trim(),
       bannerUrl: reqBannerUrl.trim(),
       galleryImages: reqGalleryImages,
@@ -1322,18 +1466,15 @@ export function UserLayout({
   return (
     <div className="min-h-screen bg-[#F8FAFC] dark:bg-transparent flex flex-col">
       {/* Multi-Page Frosted Top Navigation Bar */}
-      <header className="sticky top-0 z-40 bg-white/85 dark:bg-slate-950/75 backdrop-blur-md dark:backdrop-blur-xl border-b border-slate-200/70 dark:border-white/10">
+      <header className="sticky top-0 z-40 bg-white/90 dark:bg-slate-950/85 backdrop-blur-md border-b border-slate-200/70 dark:border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-6">
           {/* Zone 1: Brand */}
           <button
             type="button"
             onClick={() => smoothNavigatePage('discover')}
-            className="inline-flex items-center gap-2.5 text-[15px] font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer transition-opacity hover:opacity-85"
+            className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer transition-opacity hover:opacity-90"
           >
-            <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-rose-500 to-orange-500 text-white flex items-center justify-center shadow-xs">
-              <CalendarDays className="w-4 h-4" />
-            </span>
-            <span>EventFlow</span>
+            <BrandLogo size={32} />
           </button>
 
           {/* Zone 2: Multi-page Navigation Links with Sliding Active Indicator Pill */}
@@ -1427,7 +1568,7 @@ export function UserLayout({
             )}
           </nav>
 
-          {/* Zone 3: Theme Controls + Account / Role & Auth */}
+          {/* Zone 3: Theme Controls + Notification Bell + Account / Role & Auth */}
           <div className="hidden md:flex items-center gap-3 shrink-0">
             <ThemeControls
               theme={theme}
@@ -1436,13 +1577,118 @@ export function UserLayout({
               onToggleAmbient={onToggleAmbient}
               variant="navbar"
             />
+            {currentUser && (
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Thông báo của bạn"
+                  onClick={() => setNotificationsOpen((prev) => !prev)}
+                  className="relative w-9 h-9 inline-flex items-center justify-center rounded-full text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 border border-slate-200/70 dark:border-white/15 cursor-pointer transition-colors"
+                >
+                  <Bell className="w-4 h-4" />
+                  {unreadNotifications.length > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-rose-500 text-white text-[10px] font-bold tabular-nums ring-2 ring-white dark:ring-slate-950">
+                      {unreadNotifications.length > 9 ? '9+' : unreadNotifications.length}
+                    </span>
+                  )}
+                </button>
+                {notificationsOpen && (
+                  <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-white dark:bg-slate-900/95 border border-slate-200 dark:border-white/15 shadow-2xl overflow-hidden z-50">
+                    <div className="px-4 py-3 border-b border-slate-100 dark:border-white/10 flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        Thông báo ({unreadNotifications.length} chưa đọc)
+                      </span>
+                      {unreadNotifications.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await markAllNotificationsRead(userNotifications);
+                            } catch {
+                              // silent
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                        >
+                          <CheckCheck className="w-3.5 h-3.5" />
+                          <span>Đọc tất cả</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-white/10">
+                      {userNotifications.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                          Chưa có thông báo mới nào.
+                        </div>
+                      ) : (
+                        userNotifications.slice(0, 12).map((n) => (
+                          <div
+                            key={n.id}
+                            className={`p-3.5 space-y-1.5 transition-colors ${
+                              !n.read ? 'bg-indigo-50/50 dark:bg-indigo-500/10' : ''
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                {n.title}
+                              </span>
+                              {!n.read && (
+                                <span className="w-2 h-2 rounded-full bg-indigo-500 shrink-0 mt-1" />
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                              {n.message}
+                            </p>
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              <span className="text-[10px] text-slate-400 tabular-nums">
+                                {formatShortDateVN(n.createdAt)}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                {n.eventId && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      setNotificationsOpen(false);
+                                      if (!n.read) {
+                                        markNotificationRead(n.id).catch(() => {});
+                                      }
+                                      if (n.type === 'event_approved' || n.type === 'event_rejected') {
+                                        smoothNavigatePage('tickets', 'requests');
+                                      } else {
+                                        smoothOpenEventDetail(n.eventId!);
+                                      }
+                                    }}
+                                    className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                                  >
+                                    {n.type === 'waitlist_spot_available' ? 'Đặt vé ngay →' : 'Xem chi tiết →'}
+                                  </button>
+                                )}
+                                {!n.read && (
+                                  <button
+                                    type="button"
+                                    onClick={() => markNotificationRead(n.id).catch(() => {})}
+                                    className="text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                                  >
+                                    Đã đọc
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             {currentUser ? (
               <div className="pl-3 border-l border-slate-200/80 dark:border-white/10">
                 <AccountMenuDropdown
                   currentUser={currentUser}
                   variant="public"
                   adminBadgeCount={adminBadgeCount}
-                  userNotificationDot={hasUnreadRequestUpdates}
+                  userNotificationDot={hasUnreadRequestUpdates || unreadNotifications.length > 0}
                   onOpenProfileSettings={onOpenProfileSettings}
                   onOpenMyEvents={() => smoothNavigatePage('tickets')}
                   onOpenAdminPortal={onSwitchToAdmin}
@@ -1461,7 +1707,7 @@ export function UserLayout({
                 <button
                   type="button"
                   onClick={() => onOpenAuth('register')}
-                  className="ef-btn-tactile inline-flex items-center gap-1.5 h-8 px-4 text-xs font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full whitespace-nowrap shrink-0 cursor-pointer"
+                  className="ef-btn-tactile inline-flex items-center gap-1.5 h-8 px-4 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <LogIn className="w-3.5 h-3.5" />
                   <span>Đăng ký</span>
@@ -1478,106 +1724,117 @@ export function UserLayout({
             className="relative md:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 active:scale-[0.97] transition-all cursor-pointer"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            {!mobileMenuOpen && (hasUnreadRequestUpdates || adminBadgeCount > 0) && (
-              <span
-                aria-hidden="true"
-                className="absolute top-2 right-2 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-950"
-              />
-            )}
+            {!mobileMenuOpen &&
+              (hasUnreadRequestUpdates ||
+                unreadNotifications.length > 0 ||
+                adminBadgeCount > 0) && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-2 right-2 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-950"
+                />
+              )}
           </button>
         </div>
       </header>
 
-      {/* Slide-out Mobile Navigation Drawer */}
+      {/* Fixed 3-Part Mobile Navigation Drawer (Header + Scrollable Body + Pinned Footer) */}
       <div
-        className={`fixed inset-0 z-50 md:hidden transition-opacity duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+        className={`fixed inset-0 z-50 h-dvh flex justify-end md:hidden transition-opacity duration-200 ease-out motion-reduce:transition-none ${
           mobileMenuOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
         aria-hidden={!mobileMenuOpen}
       >
         <div
-          className="absolute inset-0 bg-slate-900/45 dark:bg-black/70 backdrop-blur-sm"
+          className="absolute inset-0 bg-slate-950/65 backdrop-blur-xs"
           onClick={() => setMobileMenuOpen(false)}
         />
         <aside
           role="dialog"
           aria-modal="true"
           aria-label="Menu điều hướng di động"
-          className={`absolute inset-y-0 right-0 w-[84vw] max-w-xs bg-white dark:bg-slate-900/95 dark:backdrop-blur-xl border-l border-slate-200 dark:border-white/15 shadow-2xl flex flex-col justify-between transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          className={`relative z-10 h-dvh w-full max-w-[340px] bg-white/98 dark:bg-slate-950/95 backdrop-blur-md border-l border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
             mobileMenuOpen ? 'translate-x-0' : 'translate-x-full'
           }`}
         >
-          <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
-            <div className="h-14 px-4 border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between shrink-0">
+          {/* 1. Header (Fixed Top: Logo + Close X + Compact User Card) */}
+          <div className="shrink-0 border-b border-slate-200/80 dark:border-white/10">
+            <div className="h-14 px-4 flex items-center justify-between">
               <button
                 type="button"
                 onClick={() => smoothNavigatePage('discover')}
-                className="inline-flex items-center gap-2 text-[15px] font-bold tracking-tight text-slate-900 dark:text-white cursor-pointer"
+                className="inline-flex items-center cursor-pointer hover:opacity-90 transition-opacity"
               >
-                <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-rose-500 to-orange-500 text-white flex items-center justify-center shadow-xs">
-                  <CalendarDays className="w-4 h-4" />
-                </span>
-                <span>EventFlow</span>
+                <BrandLogo size={32} />
               </button>
               <button
                 type="button"
                 aria-label="Đóng menu điều hướng"
                 onClick={() => setMobileMenuOpen(false)}
-                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {currentUser && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onOpenProfileSettings();
-                }}
-                className="mx-4 mt-4 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 hover:bg-slate-100/90 dark:hover:bg-slate-800/70 border border-slate-200/80 dark:border-white/10 flex items-center gap-3 text-left transition-colors cursor-pointer"
-              >
-                <div
-                  className={`w-10 h-10 rounded-xl border text-sm font-bold flex items-center justify-center shrink-0 ${
-                    currentUser.role === 'admin'
-                      ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
-                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-white/15 text-slate-800 dark:text-slate-100'
-                  }`}
+              <div className="px-3.5 pb-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenProfileSettings();
+                  }}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/90 hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-slate-200/80 dark:border-white/10 flex items-center gap-2.5 text-left transition-colors cursor-pointer"
                 >
-                  {currentUser.fullName.trim().charAt(0).toUpperCase() || 'U'}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {currentUser.fullName}
-                  </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{currentUser.email}</div>
-                  <span
-                    className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-full ${
+                  <div
+                    className={`w-9 h-9 rounded-lg border text-sm font-bold flex items-center justify-center shrink-0 ${
                       currentUser.role === 'admin'
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-200/80 dark:bg-white/15 text-slate-700 dark:text-slate-200'
+                        ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
+                        : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-white/15 text-slate-800 dark:text-slate-100'
                     }`}
                   >
-                    {currentUser.role === 'admin' && <ShieldCheck className="w-3 h-3" />}
-                    <span>
-                      {currentUser.role === 'admin'
-                        ? 'Quản trị viên'
-                        : getUserRoleMeta(currentUser.role).displayLabel}
-                    </span>
-                  </span>
-                </div>
-              </button>
+                    {currentUser.fullName.trim().charAt(0).toUpperCase() || 'U'}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {currentUser.fullName}
+                      </span>
+                      <span
+                        className={`shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold rounded-full ${
+                          currentUser.role === 'admin'
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-200/80 dark:bg-white/15 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {currentUser.role === 'admin' && <ShieldCheck className="w-2.5 h-2.5" />}
+                        <span>
+                          {currentUser.role === 'admin'
+                            ? 'Quản trị'
+                            : getUserRoleMeta(currentUser.role).displayLabel}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {currentUser.email}
+                    </div>
+                  </div>
+                  <Settings className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                </button>
+              </div>
             )}
+          </div>
 
-            <nav className="p-4 space-y-1.5">
-              <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+          {/* 2. Body (Scrollable Compact Navigation Links) */}
+          <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2.5 space-y-3">
+            <nav className="space-y-1">
+              <div className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                 Điều hướng
               </div>
               <button
                 type="button"
                 onClick={() => smoothNavigatePage('discover')}
-                className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
                   activePage === 'discover' || activePage === 'event_detail'
                     ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-semibold'
                     : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 font-medium'
@@ -1589,7 +1846,7 @@ export function UserLayout({
               <button
                 type="button"
                 onClick={() => smoothNavigatePage('services')}
-                className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
                   activePage === 'services'
                     ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-semibold'
                     : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 font-medium'
@@ -1601,7 +1858,7 @@ export function UserLayout({
               <button
                 type="button"
                 onClick={() => smoothNavigatePage('contact')}
-                className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
                   activePage === 'contact'
                     ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-semibold'
                     : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 font-medium'
@@ -1614,7 +1871,7 @@ export function UserLayout({
                 <button
                   type="button"
                   onClick={() => smoothNavigatePage('tickets')}
-                  className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
                     activePage === 'tickets'
                       ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-semibold'
                       : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 font-medium'
@@ -1641,6 +1898,23 @@ export function UserLayout({
                 </button>
               )}
 
+              {currentUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenProfileSettings();
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Settings className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                    <span>Cài đặt tài khoản</span>
+                  </span>
+                  <ArrowRight className="w-4 h-4 opacity-60" />
+                </button>
+              )}
+
               {onSwitchToAdmin && (
                 <button
                   type="button"
@@ -1648,7 +1922,7 @@ export function UserLayout({
                     setMobileMenuOpen(false);
                     onSwitchToAdmin();
                   }}
-                  className="w-full min-h-[44px] mt-2 flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-400/30 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition-colors cursor-pointer"
+                  className="w-full mt-1.5 flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-400/30 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition-colors cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4" />
@@ -1665,41 +1939,32 @@ export function UserLayout({
                 </button>
               )}
             </nav>
+
+            <div className="pt-2 border-t border-slate-100 dark:border-white/10">
+              <ThemeControls
+                theme={theme}
+                ambientEnabled={ambientEnabled}
+                onToggleTheme={onToggleTheme}
+                onToggleAmbient={onToggleAmbient}
+                variant="drawer"
+              />
+            </div>
           </div>
 
-          <div className="p-4 border-t border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-slate-900/60 space-y-2.5 shrink-0">
-            <ThemeControls
-              theme={theme}
-              ambientEnabled={ambientEnabled}
-              onToggleTheme={onToggleTheme}
-              onToggleAmbient={onToggleAmbient}
-              variant="drawer"
-            />
+          {/* 3. Pinned Bottom Footer (Always Visible Without Scrolling) */}
+          <div className="mt-auto border-t border-slate-200/80 dark:border-white/10 shrink-0 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] bg-slate-50/90 dark:bg-slate-900/90">
             {currentUser ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onOpenProfileSettings();
-                  }}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900/80 hover:bg-slate-100 dark:hover:bg-white/10 border border-slate-200 dark:border-white/15 transition-colors cursor-pointer"
-                >
-                  <Settings className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-                  <span>Cài đặt tài khoản</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onLogout();
-                  }}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-rose-700 dark:text-rose-300 bg-white dark:bg-rose-500/10 hover:bg-rose-50 dark:hover:bg-rose-500/20 border border-rose-200/80 dark:border-rose-400/25 transition-colors cursor-pointer"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>Đăng xuất tài khoản</span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onLogout();
+                }}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-[0.98] shadow-sm shadow-rose-500/20 transition-all cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Đăng xuất</span>
+              </button>
             ) : (
               <div className="grid grid-cols-2 gap-2.5">
                 <button
@@ -1708,7 +1973,7 @@ export function UserLayout({
                     setMobileMenuOpen(false);
                     onOpenAuth('login');
                   }}
-                  className="min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  className="min-h-[44px] px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
                 >
                   Đăng nhập
                 </button>
@@ -1774,7 +2039,7 @@ export function UserLayout({
 
             {activePage === 'event_detail' && (
               eventsLoading && !activeDetailEvent ? (
-                <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl overflow-hidden">
+                <div className="bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 rounded-2xl overflow-hidden">
                   <div className="aspect-[16/6] ef-skeleton-shimmer" />
                   <div className="p-8 space-y-4">
                     <div className="h-7 w-2/3 ef-skeleton-shimmer rounded-lg" />
@@ -1797,7 +2062,7 @@ export function UserLayout({
                   onNotify={onNotify}
                 />
               ) : (
-                <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl p-12 text-center">
+                <div className="bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 rounded-2xl p-12 text-center">
                   <Calendar className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
                   <h1 className="mt-4 text-lg font-bold text-slate-900 dark:text-white">
                     Không tìm thấy sự kiện
@@ -1827,7 +2092,7 @@ export function UserLayout({
                 />
 
                 {/* Live Search, Filters & Sync Metrics Strip */}
-                <section className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl p-4 sm:p-5 space-y-4">
+                <section className="bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 rounded-2xl p-4 sm:p-5 space-y-4">
                   <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
                     <div className="relative flex-1 min-w-0">
                       <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -1865,7 +2130,12 @@ export function UserLayout({
                         <option value="paused">Tạm đóng</option>
                         <option value="completed">Đã kết thúc</option>
                       </select>
-                      {(searchQuery || categoryFilter !== 'all' || statusFilter !== 'all') && (
+                      {(searchQuery ||
+                        categoryFilter !== 'all' ||
+                        statusFilter !== 'all' ||
+                        timeFilter !== 'all' ||
+                        priceFilter !== 'all' ||
+                        onlyAvailableToggle) && (
                         <button
                           type="button"
                           onClick={resetAllFilters}
@@ -1875,6 +2145,71 @@ export function UserLayout({
                         </button>
                       )}
                     </div>
+                  </div>
+
+                  {/* Quick Filter Chips: Time + Price + Only Available */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100 dark:border-white/10">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'all', label: 'Mọi thời điểm' },
+                          { id: 'today', label: 'Hôm nay' },
+                          { id: 'week', label: 'Tuần này' },
+                          { id: 'month', label: 'Tháng này' },
+                        ] as { id: DiscoverTimeFilter; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setTimeFilter(opt.id)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                            timeFilter === opt.id
+                              ? 'bg-indigo-600 border-indigo-600 text-white'
+                              : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200/80 dark:border-white/15 text-slate-600 dark:text-slate-300 hover:border-indigo-400/50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                      <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-white/15 hidden sm:inline-block" />
+                      {(
+                        [
+                          { id: 'all', label: 'Tất cả giá' },
+                          { id: 'free', label: 'Miễn phí' },
+                          { id: 'paid', label: 'Có phí' },
+                        ] as { id: DiscoverPriceFilter; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setPriceFilter(opt.id)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                            priceFilter === opt.id
+                              ? 'bg-indigo-600 border-indigo-600 text-white'
+                              : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200/80 dark:border-white/15 text-slate-600 dark:text-slate-300 hover:border-indigo-400/50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setOnlyAvailableToggle((prev) => !prev)}
+                      className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                        onlyAvailableToggle
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200/80 dark:border-white/15 text-slate-700 dark:text-slate-200 hover:border-emerald-400/50'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          onlyAvailableToggle ? 'bg-white' : 'bg-emerald-500'
+                        }`}
+                      />
+                      <span>Chỉ hiện sự kiện còn vé</span>
+                    </button>
                   </div>
 
                   {/* Subtle Live Firestore Telemetry Strip */}
@@ -1905,7 +2240,7 @@ export function UserLayout({
                         <button
                           type="button"
                           onClick={() => smoothNavigatePage('tickets', 'requests', true)}
-                          className="inline-flex items-center gap-1 font-semibold text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
+                          className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           <span>Tạo yêu cầu tổ chức sự kiện</span>
@@ -1937,6 +2272,7 @@ export function UserLayout({
                   );
                   const featuredMeta =
                     EVENT_STATUS_META[featuredEvent.status] || EVENT_STATUS_META.upcoming;
+                  const featuredPriceInfo = getEventDisplayPriceInfo(featuredEvent);
 
                   return (
                   <RevealBlock>
@@ -1946,7 +2282,7 @@ export function UserLayout({
                       </h2>
                       <article
                         onClick={() => smoothOpenEventDetail(featuredEvent.id)}
-                        className="group ef-card-sheen bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1 hover:border-orange-200 dark:hover:border-indigo-400/50 hover:shadow-[0_20px_42px_-16px_rgba(15,23,42,0.16)] dark:hover:shadow-[0_20px_42px_-16px_rgba(0,0,0,0.65)] cursor-pointer"
+                        className="group ef-card-sheen bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-white/15 rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1 hover:border-indigo-300 dark:hover:border-indigo-400/50 hover:shadow-[0_20px_42px_-16px_rgba(15,23,42,0.16)] dark:hover:shadow-[0_20px_42px_-16px_rgba(0,0,0,0.65)] cursor-pointer"
                       >
                         <div className="lg:col-span-6 aspect-video lg:aspect-auto bg-slate-100 dark:bg-slate-800 overflow-hidden">
                           <EventBanner
@@ -1974,17 +2310,13 @@ export function UserLayout({
                                 </span>
                                 <span
                                   className={`inline-flex items-center gap-1 px-2.5 py-0.5 font-bold border rounded-full tabular-nums ${
-                                    isEventPaid(featuredEvent)
+                                    !featuredPriceInfo.isFree
                                       ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
                                       : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
                                   }`}
                                 >
                                   <Ticket className="w-3 h-3" />
-                                  <span>
-                                    {isEventPaid(featuredEvent)
-                                      ? `${formatCurrencyVND(featuredEvent.ticketPrice, 'paid')}`
-                                      : 'Miễn phí'}
-                                  </span>
+                                  <span>{featuredPriceInfo.label}</span>
                                 </span>
                               </div>
                               <span
@@ -1998,7 +2330,7 @@ export function UserLayout({
                               </span>
                             </div>
 
-                            <h3 className="mt-2.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white leading-snug group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
+                            <h3 className="mt-2.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white leading-snug group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
                               {featuredEvent.title}
                             </h3>
 
@@ -2008,7 +2340,7 @@ export function UserLayout({
 
                             <div className="mt-4 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                               <div className="flex items-center gap-2 tabular-nums">
-                                <Calendar className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                                <Calendar className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                                 <span>{formatDateTimeVN(featuredEvent.startTime)}</span>
                               </div>
                               <div className="flex items-center gap-2">
@@ -2046,7 +2378,7 @@ export function UserLayout({
                                     ? 'bg-rose-500'
                                     : featuredFillPercent >= 85
                                     ? 'bg-amber-500'
-                                    : 'bg-gradient-to-r from-rose-500 to-orange-500'
+                                    : 'bg-gradient-to-r from-indigo-500 to-violet-500'
                                 }
                               />
                             </div>
@@ -2055,14 +2387,12 @@ export function UserLayout({
                                 Giá vé:{' '}
                                 <strong
                                   className={
-                                    isEventPaid(featuredEvent)
+                                    !featuredPriceInfo.isFree
                                       ? 'text-indigo-700 dark:text-indigo-300'
                                       : 'text-emerald-700 dark:text-emerald-300'
                                   }
                                 >
-                                  {isEventPaid(featuredEvent)
-                                    ? formatCurrencyVND(featuredEvent.ticketPrice, 'paid')
-                                    : 'Miễn phí'}
+                                  {featuredPriceInfo.label}
                                 </strong>
                               </span>
                               <button
@@ -2071,7 +2401,7 @@ export function UserLayout({
                                   e.stopPropagation();
                                   smoothOpenEventDetail(featuredEvent.id);
                                 }}
-                                className="ef-btn-tactile w-full sm:w-auto h-11 sm:h-10 px-5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer whitespace-nowrap"
+                                className="ef-btn-tactile w-full sm:w-auto h-11 sm:h-10 px-5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full cursor-pointer whitespace-nowrap"
                               >
                                 Xem chi tiết &amp; Đăng ký
                               </button>
@@ -2092,7 +2422,7 @@ export function UserLayout({
                         ref={discoverCatRef}
                         role="tablist"
                         aria-label="Lọc theo danh mục sự kiện"
-                        className="relative inline-flex items-center gap-1 p-1 bg-slate-100/90 dark:bg-slate-900/80 border border-slate-200/70 dark:border-white/15 rounded-full"
+                        className="relative inline-flex items-center gap-1 p-1 bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200/70 dark:border-white/15 rounded-full"
                       >
                         <span
                           aria-hidden="true"
@@ -2150,7 +2480,7 @@ export function UserLayout({
                       {[1, 2, 3, 4, 5, 6].map((idx) => (
                         <div
                           key={idx}
-                          className="bg-white dark:bg-slate-900/75 border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden"
+                          className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden"
                         >
                           <div className="aspect-video ef-skeleton-shimmer" />
                           <div className="p-5 space-y-3">
@@ -2167,7 +2497,7 @@ export function UserLayout({
                       ))}
                     </div>
                   ) : filteredEvents.length === 0 ? (
-                    <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-8 sm:p-12 text-center">
+                    <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-8 sm:p-12 text-center">
                       <Calendar className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
                       <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-white">
                         {publicEvents.length === 0
@@ -2177,7 +2507,7 @@ export function UserLayout({
                       <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
                         {publicEvents.length === 0
                           ? 'Các sự kiện mới đang được Ban quản trị cập nhật trực tiếp trên hệ thống. Bạn có thể gửi yêu cầu tổ chức sự kiện riêng hoặc liên hệ để được hỗ trợ.'
-                          : 'Thử thay đổi bộ lọc danh mục, trạng thái hoặc xóa từ khóa tìm kiếm.'}
+                          : 'Thử thay đổi bộ lọc danh mục, thời gian, giá vé hoặc xóa từ khóa tìm kiếm.'}
                       </p>
                       <div className="mt-5 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center gap-3">
                         {publicEvents.length > 0 && (
@@ -2193,7 +2523,7 @@ export function UserLayout({
                           <button
                             type="button"
                             onClick={() => onOpenAuth('login')}
-                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer transition-colors"
+                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full cursor-pointer transition-colors"
                           >
                             Đăng nhập / Đăng ký ngay
                           </button>
@@ -2202,7 +2532,7 @@ export function UserLayout({
                           <button
                             type="button"
                             onClick={() => smoothNavigatePage('tickets', 'requests', true)}
-                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer transition-colors"
+                            className="min-h-[42px] px-5 py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full cursor-pointer transition-colors"
                           >
                             Tạo yêu cầu tổ chức sự kiện
                           </button>
@@ -2243,6 +2573,7 @@ export function UserLayout({
                         );
                         const myReg = activeRegistrationMap.get(ev.id);
                         const isSaved = savedEventIds.includes(ev.id);
+                        const priceInfo = getEventDisplayPriceInfo(ev);
 
                         return (
                           <div
@@ -2252,7 +2583,7 @@ export function UserLayout({
                           >
                             <article
                               onClick={() => smoothOpenEventDetail(ev.id)}
-                              className="group h-full ef-card-sheen bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1.5 hover:border-orange-200 dark:hover:border-indigo-400/50 hover:shadow-[0_18px_36px_-14px_rgba(15,23,42,0.16)] dark:hover:shadow-[0_18px_36px_-14px_rgba(0,0,0,0.65)] active:scale-[0.985] cursor-pointer"
+                              className="group h-full ef-card-sheen bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-white/15 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1.5 hover:border-indigo-300 dark:hover:border-indigo-400/50 hover:shadow-[0_18px_36px_-14px_rgba(15,23,42,0.16)] dark:hover:shadow-[0_18px_36px_-14px_rgba(0,0,0,0.65)] active:scale-[0.985] cursor-pointer"
                             >
                               <div>
                                 <div className="relative aspect-video w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
@@ -2264,13 +2595,13 @@ export function UserLayout({
                                   />
                                   <div className="absolute top-3 left-3">
                                     <span
-                                      className={`inline-flex items-center px-2.5 py-1 text-[11px] font-semibold border rounded-full shadow-xs backdrop-blur-xs ${
+                                      className={`inline-flex items-center px-2.5 py-1 text-[11px] font-semibold border rounded-full shadow-xs ${
                                         isFull
                                           ? 'bg-rose-50/95 dark:bg-rose-950/90 border-rose-200 dark:border-rose-400/30 text-rose-700 dark:text-rose-200'
                                           : `${statusMeta.bgClass} ${statusMeta.textClass}`
                                       }`}
                                     >
-                                      {isFull ? 'Đã đủ chỗ' : statusMeta.label}
+                                      {isFull ? 'Hết vé' : statusMeta.label}
                                     </span>
                                   </div>
                                   <div className="absolute top-3 right-3 flex items-center gap-1.5">
@@ -2319,7 +2650,7 @@ export function UserLayout({
                                     </span>
                                   </div>
 
-                                  <h3 className="mt-2 text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">
+                                  <h3 className="mt-2 text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
                                     {ev.title}
                                   </h3>
 
@@ -2351,10 +2682,10 @@ export function UserLayout({
                                       className={`font-semibold ${
                                         isFull
                                           ? 'text-rose-600 dark:text-rose-400'
-                                          : 'text-slate-700 dark:text-slate-200'
+                                          : 'text-emerald-700 dark:text-emerald-400'
                                       }`}
                                     >
-                                      {isFull ? 'Hết chỗ' : `Còn ${remaining} chỗ`}
+                                      {isFull ? 'Hết vé' : `Còn ${remaining} chỗ`}
                                     </span>
                                   </div>
                                   <AnimatedProgressBar
@@ -2364,7 +2695,7 @@ export function UserLayout({
                                         ? 'bg-rose-500'
                                         : fillPercent >= 85
                                         ? 'bg-amber-500'
-                                        : 'bg-gradient-to-r from-rose-500 to-orange-500'
+                                        : 'bg-gradient-to-r from-indigo-500 to-violet-500'
                                     }
                                   />
                                 </div>
@@ -2373,14 +2704,12 @@ export function UserLayout({
                                   <div className="min-w-0 flex items-center gap-2">
                                     <span
                                       className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border shrink-0 tabular-nums ${
-                                        isEventPaid(ev)
+                                        !priceInfo.isFree
                                           ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
                                           : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
                                       }`}
                                     >
-                                      {isEventPaid(ev)
-                                        ? formatCurrencyVND(ev.ticketPrice, 'paid')
-                                        : 'Miễn phí'}
+                                      {priceInfo.label}
                                     </span>
                                     <span className="text-xs text-slate-500 dark:text-slate-400 truncate inline-flex items-center gap-1">
                                       {ev.organizer}
@@ -2389,7 +2718,7 @@ export function UserLayout({
                                       )}
                                     </span>
                                   </div>
-                                  <span className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-full bg-slate-950 dark:bg-white text-white dark:text-slate-950 group-hover:bg-rose-600 dark:group-hover:bg-rose-500 dark:group-hover:text-white whitespace-nowrap shrink-0 transition-colors duration-200">
+                                  <span className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-full bg-indigo-600 group-hover:bg-indigo-700 text-white whitespace-nowrap shrink-0 transition-colors duration-200">
                                     {myReg
                                       ? 'Xem vé của tôi'
                                       : isFull || ev.status === 'paused' || ev.status === 'completed' || ev.status === 'cancelled'
@@ -2409,7 +2738,7 @@ export function UserLayout({
 
                 {/* Compact Enterprise Trust Strip + Cross-Page Link */}
                 <RevealBlock>
-                  <section className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <section className="bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-white/15 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div className="space-y-1">
                       <div className="text-xs font-semibold text-slate-900 dark:text-white">
                         Doanh nghiệp tổ chức sự kiện chuyên nghiệp trên EventFlow
@@ -2423,7 +2752,7 @@ export function UserLayout({
                     <button
                       type="button"
                       onClick={() => smoothNavigatePage('services')}
-                      className="ef-btn-tactile w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 text-xs font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full whitespace-nowrap shrink-0 cursor-pointer"
+                      className="ef-btn-tactile w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-10 sm:h-9 px-4 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <span>Khám phá gói dịch vụ tổ chức</span>
                       <ArrowRight className="w-3.5 h-3.5" />
@@ -2454,7 +2783,7 @@ export function UserLayout({
                         openNewRequestForm();
                         onNavigatePage('tickets', 'requests');
                       }}
-                      className="ef-btn-tactile w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+                      className="ef-btn-tactile w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full shadow-xs cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Plus className="w-4 h-4" />
                       <span>Tạo yêu cầu tổ chức sự kiện</span>
@@ -2462,8 +2791,70 @@ export function UserLayout({
                   )}
                 </div>
 
+                {currentUser && unreadNotifications.length > 0 && (
+                  <div className="bg-indigo-50/90 dark:bg-indigo-950/55 border border-indigo-200 dark:border-indigo-400/35 rounded-2xl p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-2 text-xs font-bold text-indigo-900 dark:text-indigo-200">
+                        <Bell className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                        <span>Bạn có {unreadNotifications.length} thông báo mới</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => markAllNotificationsRead(userNotifications).catch(() => {})}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        <span>Đánh dấu tất cả đã đọc</span>
+                      </button>
+                    </div>
+                    <div className="space-y-2">
+                      {unreadNotifications.slice(0, 3).map((n) => (
+                        <div
+                          key={n.id}
+                          className="p-3 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-indigo-200/70 dark:border-indigo-400/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white">
+                              {n.title}
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                              {n.message}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {n.eventId && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  markNotificationRead(n.id).catch(() => {});
+                                  if (n.type === 'event_approved' || n.type === 'event_rejected') {
+                                    setMyEventsTab('requests');
+                                    onNavigatePage('tickets', 'requests');
+                                  } else {
+                                    smoothOpenEventDetail(n.eventId!);
+                                  }
+                                }}
+                                className="px-3 py-1.5 text-[11px] font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer"
+                              >
+                                {n.type === 'waitlist_spot_available' ? 'Đặt vé ngay' : 'Xem'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => markNotificationRead(n.id).catch(() => {})}
+                              className="px-2.5 py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 rounded-lg cursor-pointer"
+                            >
+                              Đã đọc
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {!currentUser ? (
-                  <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-8 sm:p-10 text-center">
+                  <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-8 sm:p-10 text-center">
                     <Ticket className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
                     <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
                       Hãy đăng nhập để xem sự kiện bạn đã đăng ký tham gia hoặc gửi yêu cầu tổ chức
@@ -2472,7 +2863,7 @@ export function UserLayout({
                     <button
                       type="button"
                       onClick={() => onOpenAuth('login')}
-                      className="mt-4 min-h-[44px] px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer"
+                      className="mt-4 min-h-[44px] px-5 py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full cursor-pointer"
                     >
                       Đăng nhập ngay
                     </button>
@@ -2578,9 +2969,90 @@ export function UserLayout({
                     <DirectionalTabPanel activeKey={myEventsTab} direction={myEventsDirection}>
                       {/* Tab 1: Đã đăng ký tham gia */}
                       {myEventsTab === 'registered' && (
-                        <div>
+                        <div className="space-y-6">
+                        {activeUserWaitlist.length > 0 && (
+                          <div className="bg-white dark:bg-slate-900/90 border border-indigo-200/80 dark:border-indigo-400/30 rounded-2xl p-5 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <h2 className="text-sm font-bold text-slate-900 dark:text-white inline-flex items-center gap-2">
+                                <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                                <span>Danh sách chờ (Waitlist) ({activeUserWaitlist.length})</span>
+                              </h2>
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Tự động thông báo theo thứ tự FIFO khi có vé trống
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                              {activeUserWaitlist.map((wl) => (
+                                <div
+                                  key={wl.id}
+                                  className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/75 border border-slate-200 dark:border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                                >
+                                  <div className="min-w-0 space-y-1">
+                                    <div className="flex items-center gap-2">
+                                      <span
+                                        className={`px-2 py-0.5 text-[10px] font-bold rounded border ${
+                                          wl.status === 'notified'
+                                            ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
+                                            : 'bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-400/30 text-amber-700 dark:text-amber-300'
+                                        }`}
+                                      >
+                                        {wl.status === 'notified'
+                                          ? 'Đã có chỗ trống!'
+                                          : 'Đang chờ suất'}
+                                      </span>
+                                      <span className="text-[11px] text-slate-400 tabular-nums">
+                                        {formatShortDateVN(wl.createdAt)}
+                                      </span>
+                                    </div>
+                                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                      {wl.eventTitle}
+                                    </div>
+                                    {wl.ticketTierName && (
+                                      <div className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                                        Hạng vé: {wl.ticketTierName}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => smoothOpenEventDetail(wl.eventId)}
+                                      className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer"
+                                    >
+                                      {wl.status === 'notified' ? 'Đặt vé ngay' : 'Xem sự kiện'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={leavingWaitlistId === wl.id}
+                                      onClick={async () => {
+                                        setLeavingWaitlistId(wl.id);
+                                        try {
+                                          await leaveEventWaitlist(wl.id);
+                                          onNotify('Đã rời khỏi danh sách chờ.');
+                                        } catch (err) {
+                                          onNotify(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Không thể rời danh sách chờ.',
+                                            'error'
+                                          );
+                                        } finally {
+                                          setLeavingWaitlistId(null);
+                                        }
+                                      }}
+                                      className="px-2.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 rounded-lg cursor-pointer disabled:opacity-60"
+                                    >
+                                      {leavingWaitlistId === wl.id ? '...' : 'Rời'}
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                         {myRegistrations.length === 0 ? (
-                          <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-10 text-center">
+                          <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-10 text-center">
                             <Ticket className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
                             <h2 className="mt-3 text-base font-semibold text-slate-900 dark:text-white">
                               Bạn chưa đăng ký sự kiện nào
@@ -2591,7 +3063,7 @@ export function UserLayout({
                             <button
                               type="button"
                               onClick={() => smoothNavigatePage('discover')}
-                              className="mt-4 px-5 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer"
+                              className="mt-4 px-5 py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full cursor-pointer"
                             >
                               Xem sự kiện đang mở
                             </button>
@@ -2599,15 +3071,14 @@ export function UserLayout({
                         ) : (
                           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                             {myRegistrations.map((reg, idx) => {
-                              const statusMeta = REGISTRATION_STATUS_META[reg.status];
+                              const statusMeta = REGISTRATION_STATUS_META[reg.status] || REGISTRATION_STATUS_META.confirmed;
                               const linkedEvent = events.find((e) => e.id === reg.eventId);
+                              const isCheckedIn = isRegistrationCheckedIn(reg.status, reg.checkedInAt);
                               const canCancel =
                                 reg.status !== 'cancelled' &&
-                                reg.status !== 'attended' &&
+                                !isCheckedIn &&
                                 linkedEvent?.status !== 'completed';
-                              const canRate =
-                                reg.status === 'attended' ||
-                                (linkedEvent?.status === 'completed' && reg.status !== 'cancelled');
+                              const canRate = isCheckedIn;
                               const qrPayload = JSON.stringify({
                                 ticketCode: reg.ticketCode,
                                 eventId: reg.eventId,
@@ -2623,7 +3094,7 @@ export function UserLayout({
                                   <article
                                     onMouseMove={(e) => handle3DTiltMove(e, 8, false)}
                                     onMouseLeave={handle3DTiltLeave}
-                                    className="ef-ticket-3d h-full bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200/90 dark:border-white/15 hover:border-indigo-200 dark:hover:border-indigo-400/50 rounded-2xl shadow-xs flex flex-col sm:flex-row"
+                                    className="ef-ticket-3d h-full bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-white/15 hover:border-indigo-300 dark:hover:border-indigo-400/50 rounded-2xl shadow-xs flex flex-col sm:flex-row"
                                   >
                                     {/* Clipped Background Accent Strip & Interactive Holographic Glare Overlay */}
                                     <div
@@ -2634,12 +3105,27 @@ export function UserLayout({
                                         className={`h-1 w-full ${
                                           reg.status === 'cancelled'
                                             ? 'bg-slate-300 dark:bg-slate-700'
-                                            : reg.status === 'attended'
+                                            : isCheckedIn
                                             ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-500'
-                                            : 'bg-gradient-to-r from-indigo-600 via-rose-500 to-orange-400'
+                                            : 'bg-gradient-to-r from-indigo-600 via-violet-500 to-indigo-400'
                                         }`}
                                       />
                                       <div className="ef-ticket-glare absolute inset-0" />
+                                    </div>
+
+                                    {/* Hidden high-res QRCodeCanvas for 1-click PNG download */}
+                                    <div className="hidden" aria-hidden="true">
+                                      <QRCodeCanvas
+                                        value={qrPayload}
+                                        size={360}
+                                        level="H"
+                                        includeMargin
+                                        bgColor="#FFFFFF"
+                                        fgColor="#0F172A"
+                                        ref={(el) => {
+                                          ticketQrCanvasMapRef.current[reg.id] = el;
+                                        }}
+                                      />
                                     </div>
 
                                     {/* Left Main Pass Info */}
@@ -2683,6 +3169,11 @@ export function UserLayout({
                                             <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-slate-100 dark:bg-white/10 border-slate-200 dark:border-white/15 text-slate-800 dark:text-slate-200 tabular-nums">
                                               {reg.ticketQuantity || 1} vé
                                             </span>
+                                            {reg.ticketTierName && (
+                                              <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-violet-50 dark:bg-violet-500/15 border-violet-200 dark:border-violet-400/30 text-violet-700 dark:text-violet-300">
+                                                {reg.ticketTierName}
+                                              </span>
+                                            )}
                                             {(() => {
                                               const payStatus: PaymentStatus =
                                                 reg.paymentStatus ||
@@ -2726,7 +3217,7 @@ export function UserLayout({
                                           )}
                                         </div>
 
-                                        <div className="mt-3 p-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-950/65 border border-slate-200/80 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                        <div className="mt-3 p-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-950/75 border border-slate-200/80 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
                                           <div className="min-w-0">
                                             <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
                                               Mã đăng ký (Firestore ID)
@@ -2759,12 +3250,58 @@ export function UserLayout({
                                         <span className="font-mono text-xs font-semibold text-slate-700 dark:text-slate-300">
                                           Vé QR: {reg.ticketCode}
                                         </span>
-                                        <div className="flex flex-wrap items-center gap-2">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          {reg.status !== 'cancelled' && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setZoomQrReg(reg)}
+                                              className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full cursor-pointer transition-colors"
+                                            >
+                                              <Maximize2 className="w-3 h-3" />
+                                              <span>Phóng to QR</span>
+                                            </button>
+                                          )}
+                                          {reg.status !== 'cancelled' && (
+                                            <button
+                                              type="button"
+                                              disabled={downloadingTicketId === reg.id}
+                                              onClick={async () => {
+                                                setDownloadingTicketId(reg.id);
+                                                try {
+                                                  await downloadTicketAsPng({
+                                                    reg,
+                                                    event: linkedEvent,
+                                                    qrSourceCanvas: ticketQrCanvasMapRef.current[reg.id],
+                                                  });
+                                                  onNotify(`Đã tải ảnh vé ${reg.ticketCode}.png`);
+                                                } catch {
+                                                  onNotify('Không thể tạo ảnh vé PNG.', 'error');
+                                                } finally {
+                                                  setDownloadingTicketId(null);
+                                                }
+                                              }}
+                                              className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer transition-colors disabled:opacity-60"
+                                            >
+                                              <Download className="w-3 h-3" />
+                                              <span>Tải vé PNG</span>
+                                            </button>
+                                          )}
+                                          {linkedEvent && reg.status !== 'cancelled' && (
+                                            <a
+                                              href={buildGoogleCalendarUrl(linkedEvent, reg)}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 rounded-full transition-colors"
+                                            >
+                                              <CalendarPlus className="w-3 h-3" />
+                                              <span>Google Calendar</span>
+                                            </a>
+                                          )}
                                           {linkedEvent && (
                                             <button
                                               type="button"
                                               onClick={() => smoothOpenEventDetail(linkedEvent.id)}
-                                              className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer transition-colors"
+                                              className="min-h-[34px] px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer transition-colors"
                                             >
                                               Chi tiết
                                             </button>
@@ -2777,7 +3314,7 @@ export function UserLayout({
                                                 setRatingValue(5);
                                                 setRatingComment('');
                                               }}
-                                              className="min-h-[38px] inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 rounded-full cursor-pointer transition-colors"
+                                              className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 rounded-full cursor-pointer transition-colors"
                                             >
                                               <Star className="w-3.5 h-3.5" />
                                               <span>Đánh giá</span>
@@ -2788,7 +3325,7 @@ export function UserLayout({
                                               type="button"
                                               disabled={cancellingRegId === reg.id}
                                               onClick={() => setConfirmCancelTicketReg(reg)}
-                                              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 rounded-full cursor-pointer transition-colors disabled:opacity-60"
+                                              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 rounded-full cursor-pointer transition-colors disabled:opacity-60"
                                             >
                                               {cancellingRegId === reg.id && (
                                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2826,21 +3363,29 @@ export function UserLayout({
                                       />
 
                                       <div className="ef-ticket-qr-pop flex flex-col items-center">
-                                        <div className="p-2.5 bg-white rounded-xl border border-slate-200/90 dark:border-white/20 shadow-xs">
+                                        <button
+                                          type="button"
+                                          onClick={() => reg.status !== 'cancelled' && setZoomQrReg(reg)}
+                                          disabled={reg.status === 'cancelled'}
+                                          title={reg.status !== 'cancelled' ? 'Bấm để phóng to mã QR' : undefined}
+                                          className="p-2.5 bg-white rounded-xl border border-slate-200/90 dark:border-white/20 shadow-xs cursor-pointer disabled:cursor-default hover:scale-[1.03] transition-transform"
+                                        >
                                           <QRCodeSVG
                                             value={qrPayload}
                                             size={104}
                                             level="M"
                                             fgColor={reg.status === 'cancelled' ? '#94A3B8' : '#0F172A'}
                                           />
-                                        </div>
+                                        </button>
                                         <span className="mt-2.5 font-mono text-[11px] font-bold text-slate-800 dark:text-slate-100 tracking-wide">
                                           {reg.ticketCode}
                                         </span>
                                         <span className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                                           {reg.status === 'cancelled'
                                             ? 'Đã hủy'
-                                            : 'Quét QR Check-in'}
+                                            : isCheckedIn
+                                            ? 'Đã Check-in'
+                                            : 'Bấm QR để phóng to'}
                                         </span>
                                       </div>
                                     </div>
@@ -2859,7 +3404,7 @@ export function UserLayout({
                         {showCreateRequestForm ? (
                           <div
                             ref={reqFormContainerRef}
-                            className="max-w-4xl mx-auto bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-4 sm:p-8 space-y-6 animate-ef-form-spring"
+                            className="max-w-4xl mx-auto bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-4 sm:p-8 space-y-6 animate-ef-form-spring"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-white/10 pb-4">
                               <div>
@@ -3054,9 +3599,11 @@ export function UserLayout({
                                 ticketPrice={reqTicketPrice}
                                 maxSlots={reqMaxSlots}
                                 minSlots={10}
+                                ticketTiers={reqTicketTiers}
                                 onChangeTicketType={setReqTicketType}
                                 onChangeTicketPrice={setReqTicketPrice}
                                 onChangeMaxSlots={setReqMaxSlots}
+                                onChangeTicketTiers={(nextTiers) => setReqTicketTiers(nextTiers || [])}
                               />
 
                               <div>
@@ -3101,7 +3648,11 @@ export function UserLayout({
                               <EventServiceSelector
                                 selectedServices={reqSelectedServices}
                                 customServiceName={reqCustomServiceName}
-                                expectedGuestCount={reqMaxSlots}
+                                expectedGuestCount={
+                                  reqTicketType === 'paid' && reqTicketTiers.length > 0
+                                    ? reqTicketTiers.reduce((sum, t) => sum + (Number(t.maxSlots) || 0), 0)
+                                    : reqMaxSlots
+                                }
                                 selectedCategory={
                                   reqCategory === 'Khác' ? reqCustomCategory : reqCategory
                                 }
@@ -3123,7 +3674,7 @@ export function UserLayout({
                                 <button
                                   type="submit"
                                   disabled={reqSubmitting}
-                                  className="ef-btn-tactile w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer disabled:opacity-60"
+                                  className="ef-btn-tactile w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full cursor-pointer disabled:opacity-60"
                                 >
                                   {reqSubmitting ? (
                                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -3134,7 +3685,7 @@ export function UserLayout({
                                     {reqSubmitting
                                       ? 'Đang lưu lên Firestore...'
                                       : editingRequestId
-                                      ? 'Lưu thay đổi yêu cầu'
+                                      ? 'Lưu & Gửi duyệt lại'
                                       : 'Gửi yêu cầu tổ chức'}
                                   </span>
                                 </button>
@@ -3145,7 +3696,7 @@ export function UserLayout({
                           <>
                             {/* Compact KPI Summary Strip for Organization Requests */}
                             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4">
+                              <div className="bg-white dark:bg-slate-900/88 border border-slate-200 dark:border-white/15 rounded-xl p-4">
                                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                                   Tổng yêu cầu đã gửi
                                 </div>
@@ -3153,7 +3704,7 @@ export function UserLayout({
                                   <AnimatedNumber value={requestStats.total} />
                                 </div>
                               </div>
-                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4">
+                              <div className="bg-white dark:bg-slate-900/88 border border-slate-200 dark:border-white/15 rounded-xl p-4">
                                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                                   Đang chờ Admin duyệt
                                 </div>
@@ -3161,7 +3712,7 @@ export function UserLayout({
                                   <AnimatedNumber value={requestStats.pending} />
                                 </div>
                               </div>
-                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4">
+                              <div className="bg-white dark:bg-slate-900/88 border border-slate-200 dark:border-white/15 rounded-xl p-4">
                                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                                   Đang lên kế hoạch
                                 </div>
@@ -3169,7 +3720,7 @@ export function UserLayout({
                                   <AnimatedNumber value={requestStats.planning} />
                                 </div>
                               </div>
-                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4">
+                              <div className="bg-white dark:bg-slate-900/88 border border-slate-200 dark:border-white/15 rounded-xl p-4">
                                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                                   Đã xác nhận triển khai
                                 </div>
@@ -3180,7 +3731,7 @@ export function UserLayout({
                             </div>
 
                             {/* Organizer Ticket & Revenue Statistics Dashboard */}
-                            <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-5">
+                            <div className="bg-white dark:bg-slate-900/88 border border-slate-200 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-5">
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                 <div>
                                   <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -3436,7 +3987,7 @@ export function UserLayout({
                             </div>
 
                             {myRequests.length === 0 ? (
-                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-10 text-center">
+                              <div className="bg-white dark:bg-slate-900/88 border border-slate-200 dark:border-white/15 rounded-2xl p-10 text-center">
                                 <ClipboardList className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
                                 <h2 className="mt-3 text-base font-bold text-slate-900 dark:text-white">
                                   Bạn chưa gửi yêu cầu tổ chức sự kiện nào
@@ -3487,7 +4038,7 @@ export function UserLayout({
                                     <article
                                       key={ev.id}
                                       style={{ animationDelay: `${Math.min(idx, 5) * 60}ms` }}
-                                      className="animate-ef-fade-up bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden"
+                                      className="animate-ef-fade-up bg-white dark:bg-slate-900/88 border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden"
                                     >
                                       <div className="grid grid-cols-1 lg:grid-cols-12">
                                         <div className="lg:col-span-4 aspect-video lg:aspect-auto bg-slate-100 dark:bg-slate-800">
@@ -3554,7 +4105,7 @@ export function UserLayout({
                                                 }`}
                                               >
                                                 {isEventPaid(ev)
-                                                  ? `Vé: ${formatCurrencyVND(ev.ticketPrice, 'paid')} (Phí ${ev.platformFeePercent ?? PLATFORM_SERVICE_FEE_PERCENT}%)`
+                                                  ? `Vé: ${getEventDisplayPriceInfo(ev).label} (Phí ${ev.platformFeePercent ?? PLATFORM_SERVICE_FEE_PERCENT}%)`
                                                   : 'Vé: Miễn phí (0đ)'}
                                               </div>
                                               {ev.isPublic && (
@@ -3564,6 +4115,18 @@ export function UserLayout({
                                               )}
                                             </div>
                                           </div>
+
+                                          {isRejected && (ev.rejectionReason || ev.adminResponseNote) && (
+                                            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-400/35 text-xs text-rose-900 dark:text-rose-200 flex items-start gap-2.5">
+                                              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                                              <div className="space-y-0.5">
+                                                <div className="font-bold">Lý do từ chối từ Ban quản trị</div>
+                                                <p className="leading-relaxed">
+                                                  {ev.rejectionReason || ev.adminResponseNote}
+                                                </p>
+                                              </div>
+                                            </div>
+                                          )}
 
                                           {/* Visual 3-Step Approval Timeline */}
                                           <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50/90 dark:bg-slate-950/65 border border-slate-200/80 dark:border-white/10 space-y-2.5">
@@ -3776,19 +4339,29 @@ export function UserLayout({
 
                                           {/* User Edit / Cancel Controls OR Approved Event Organizer Management */}
                                           <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center justify-between gap-2.5">
-                                            {ev.planningStatus === 'pending_review' ? (
+                                            {ev.planningStatus === 'pending_review' || ev.planningStatus === 'rejected' ? (
                                               <>
                                                 <span className="text-xs text-slate-500 dark:text-slate-400">
-                                                  Bạn có thể chỉnh sửa hoặc hủy yêu cầu khi Ban quản trị chưa duyệt.
+                                                  {ev.planningStatus === 'rejected'
+                                                    ? 'Bạn có thể chỉnh sửa thông tin theo góp ý và gửi duyệt lại.'
+                                                    : 'Bạn có thể chỉnh sửa hoặc hủy yêu cầu khi Ban quản trị chưa duyệt.'}
                                                 </span>
                                                 <div className="flex flex-wrap items-center gap-2">
                                                   <button
                                                     type="button"
                                                     onClick={() => openEditRequestForm(ev)}
-                                                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full cursor-pointer transition-colors"
+                                                    className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-full cursor-pointer transition-colors ${
+                                                      ev.planningStatus === 'rejected'
+                                                        ? 'text-white bg-indigo-600 hover:bg-indigo-700'
+                                                        : 'text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15'
+                                                    }`}
                                                   >
                                                     <Edit3 className="w-3.5 h-3.5" />
-                                                    <span>Chỉnh sửa yêu cầu</span>
+                                                    <span>
+                                                      {ev.planningStatus === 'rejected'
+                                                        ? 'Chỉnh sửa & Gửi duyệt lại'
+                                                        : 'Chỉnh sửa yêu cầu'}
+                                                    </span>
                                                   </button>
                                                   <button
                                                     type="button"
@@ -3821,7 +4394,7 @@ export function UserLayout({
                                                   <button
                                                     type="button"
                                                     onClick={() => openOrganizerManageEvent(ev, 'attendees')}
-                                                    className="ef-btn-tactile min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer"
+                                                    className="ef-btn-tactile min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full cursor-pointer"
                                                   >
                                                     <SlidersHorizontal className="w-3.5 h-3.5" />
                                                     <span>Quản lý sự kiện</span>
@@ -3866,7 +4439,7 @@ export function UserLayout({
                         ) : (
                           <>
                             {/* Organizer Revenue & Check-in Overview KPIs (Approved Events) */}
-                            <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-5">
+                            <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-5">
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                 <div>
                                   <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -4272,7 +4845,7 @@ export function UserLayout({
                             </div>
 
                             {approvedMyEvents.length === 0 ? (
-                              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-10 text-center space-y-3">
+                              <div className="bg-white dark:bg-slate-900/88 border border-slate-200 dark:border-white/15 rounded-2xl p-10 text-center space-y-3">
                                 <SlidersHorizontal className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
                                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
                                   Bạn chưa có sự kiện nào đã được Admin duyệt
@@ -4317,7 +4890,7 @@ export function UserLayout({
                                     <article
                                       key={ev.id}
                                       style={{ animationDelay: `${Math.min(idx, 5) * 60}ms` }}
-                                      className="animate-ef-fade-up bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden flex flex-col justify-between"
+                                      className="animate-ef-fade-up bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden flex flex-col justify-between"
                                     >
                                       <div>
                                         <div className="relative aspect-video w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
@@ -4333,7 +4906,7 @@ export function UserLayout({
                                               Đã duyệt
                                             </span>
                                             <span
-                                              className={`inline-flex items-center px-2.5 py-1 text-[11px] font-semibold border rounded-full shadow-xs backdrop-blur-xs ${opStatusMeta.bgClass} ${opStatusMeta.textClass}`}
+                                              className={`inline-flex items-center px-2.5 py-1 text-[11px] font-semibold border rounded-full shadow-xs ${opStatusMeta.bgClass} ${opStatusMeta.textClass}`}
                                             >
                                               {ev.status === 'paused'
                                                 ? 'Đóng đăng ký'
@@ -4534,7 +5107,7 @@ export function UserLayout({
                 <button
                   type="submit"
                   disabled={sendingFeedback}
-                  className="ef-btn-tactile inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white dark:text-slate-950 bg-slate-950 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 rounded-full cursor-pointer disabled:opacity-60"
+                  className="ef-btn-tactile inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full cursor-pointer disabled:opacity-60"
                 >
                   {sendingFeedback && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>{sendingFeedback ? 'Đang gửi...' : 'Gửi đánh giá'}</span>
@@ -4544,6 +5117,16 @@ export function UserLayout({
           </>
         )}
       </AnimatedModal>
+
+      {/* Enlarged High-Contrast QR Zoom Modal */}
+      {zoomQrReg && (
+        <QrZoomModal
+          registration={zoomQrReg}
+          event={events.find((e) => e.id === zoomQrReg.eventId)}
+          onClose={() => setZoomQrReg(null)}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* Unified Confirm Modal for Ticket Cancellation */}
       <ConfirmModal

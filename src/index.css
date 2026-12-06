@@ -51,37 +51,31 @@
 @keyframes ef-tab-slide-forward {
   from {
     opacity: 0;
-    filter: blur(3px);
     transform: translate3d(14px, 0, 0);
   }
   to {
     opacity: 1;
-    filter: none;
-    transform: none;
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes ef-tab-slide-backward {
   from {
     opacity: 0;
-    filter: blur(3px);
     transform: translate3d(-14px, 0, 0);
   }
   to {
     opacity: 1;
-    filter: none;
-    transform: none;
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes ef-tab-fade-in {
   from {
     opacity: 0;
-    filter: blur(3px);
   }
   to {
     opacity: 1;
-    filter: none;
   }
 }
 
@@ -202,17 +196,17 @@
 
 .animate-ef-tab-forward {
   animation: ef-tab-slide-forward 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform, opacity, filter;
+  will-change: transform, opacity;
 }
 
 .animate-ef-tab-backward {
   animation: ef-tab-slide-backward 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform, opacity, filter;
+  will-change: transform, opacity;
 }
 
 .animate-ef-tab-fade {
-  animation: ef-tab-fade-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: opacity, filter;
+  animation: ef-tab-fade-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
 }
 
 .ef-sliding-pill,
@@ -254,11 +248,11 @@
 .ef-floating-card {
   position: relative;
   overflow: hidden;
+  transform: translate3d(0, 0, 0);
   transition:
     transform 360ms cubic-bezier(0.34, 1.32, 0.64, 1),
     box-shadow 300ms cubic-bezier(0.16, 1, 0.3, 1),
     border-color 240ms ease;
-  will-change: transform;
 }
 
 .ef-floating-card::after {
@@ -441,7 +435,6 @@
     var(--ef-pz, 0px)
   );
   transition: transform 300ms ease-out;
-  will-change: transform;
 }
 
 .ef-ticket-3d {
@@ -452,10 +445,10 @@
     transform 480ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 380ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 240ms ease;
-  will-change: transform;
 }
 
 .ef-ticket-3d[data-tilting="true"] {
+  will-change: transform;
   transition:
     transform 95ms ease-out,
     box-shadow 260ms ease,
@@ -477,7 +470,6 @@
 
 .ef-ticket-qr-pop {
   transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
 }
 
 .ef-service-3d {
@@ -489,10 +481,10 @@
     box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 220ms ease,
     background-color 220ms ease;
-  will-change: transform;
 }
 
 .ef-service-3d[data-tilting="true"] {
+  will-change: transform;
   transition:
     transform 95ms ease-out,
     box-shadow 240ms ease,
@@ -504,7 +496,6 @@
   transition:
     transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 300ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -676,7 +667,7 @@
 
 .ef-nebula-breathe {
   animation: ef-nebula-breathe 22s ease-in-out infinite;
-  will-change: opacity, transform;
+  transform: translate3d(0, 0, 0);
 }
 
 .ef-expand-grid {
@@ -698,7 +689,39 @@
   min-height: 0;
 }
 
-/* Reduced motion amplitude on compact mobile viewports for crisp responsiveness */
+/* Reduced motion & touch-device GPU optimizations for locked 60fps scrolling */
+@media (max-width: 767px), (pointer: coarse) {
+  .ef-float-a,
+  .ef-float-b,
+  .ef-float-c,
+  .ef-blob-drift-a,
+  .ef-blob-drift-b,
+  .ef-cloud-drift-a,
+  .ef-cloud-drift-b,
+  .ef-cloud-drift-c,
+  .ef-nebula-breathe {
+    animation: none !important;
+  }
+
+  .ef-card-sheen::after,
+  .ef-btn-tactile::after,
+  .ef-floating-card::after,
+  .ef-spotlight-card::before,
+  .ef-spotlight-card::after,
+  .ef-spotlight-card-dark::before,
+  .ef-spotlight-card-dark::after,
+  .ef-ticket-glare {
+    display: none !important;
+  }
+
+  .ef-ticket-3d,
+  .ef-service-3d,
+  .ef-hero-parallax-layer {
+    transform: none !important;
+    transform-style: flat !important;
+  }
+}
+
 @media (max-width: 639px) {
   @keyframes ef-fade-up {
     from {
@@ -707,7 +730,7 @@
     }
     to {
       opacity: 1;
-      transform: none;
+      transform: translate3d(0, 0, 0);
     }
   }
 
@@ -718,7 +741,7 @@
     }
     to {
       opacity: 1;
-      transform: none;
+      transform: translate3d(0, 0, 0);
     }
   }
 
@@ -729,17 +752,17 @@
     }
     to {
       opacity: 1;
-      transform: none;
+      transform: translate3d(0, 0, 0);
     }
   }
 
   .animate-ef-fade-up {
-    animation-duration: 340ms;
+    animation-duration: 300ms;
   }
 
   .animate-ef-page-enter,
   .animate-ef-form-spring {
-    animation-duration: 280ms;
+    animation-duration: 260ms;
   }
 }
 

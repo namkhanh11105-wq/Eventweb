@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties, type MouseEvent } from 'react';
+import { memo, useEffect, useRef, type CSSProperties, type MouseEvent } from 'react';
 import { ArrowRight, Calendar, MapPin, Sparkles } from 'lucide-react';
 import { EventBanner } from './EventBanner';
 import { canUsePointer3D } from './MotionPrimitives';
@@ -86,7 +86,7 @@ interface LumaFloatingHeroProps {
   onSelectCard: (matchCategory?: string) => void;
 }
 
-export function LumaFloatingHero({
+export const LumaFloatingHero = memo(function LumaFloatingHero({
   publicEvents,
   onCreateFirstEvent,
   onExploreEvents,
@@ -145,20 +145,32 @@ export function LumaFloatingHero({
       ref={heroRef}
       onMouseMove={handleHeroMouseMove}
       onMouseLeave={handleHeroMouseLeave}
-      className="relative overflow-hidden rounded-3xl border border-slate-200/80 bg-white dark:border-white/15 dark:bg-slate-900/55 dark:backdrop-blur-xl px-4 py-10 sm:px-8 sm:py-16 lg:flex lg:min-h-[540px] xl:min-h-[560px] lg:flex-col lg:items-center lg:justify-center lg:px-10 lg:py-20"
+      className="relative overflow-hidden rounded-3xl border border-slate-200/80 bg-white dark:border-white/15 dark:bg-slate-900/85 px-4 py-10 sm:px-8 sm:py-16 lg:flex lg:min-h-[540px] xl:min-h-[560px] lg:flex-col lg:items-center lg:justify-center lg:px-10 lg:py-20"
     >
-      {/* Soft Luma-inspired Warm Ambient Radial Glows (Light) + Aurora Nebula Glows (Dark) */}
+      {/* Soft Luma-inspired Warm Ambient Radial Glows (Pure radial-gradient, zero blur-3xl cost) */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-28 left-1/2 h-80 w-[42rem] -translate-x-1/2 rounded-full bg-gradient-to-r from-rose-200/45 via-orange-200/45 to-amber-100/40 dark:from-indigo-500/20 dark:via-purple-500/20 dark:to-rose-500/15 blur-3xl"
+        className="pointer-events-none absolute -top-28 left-1/2 h-80 w-[42rem] -translate-x-1/2 rounded-full opacity-80 dark:opacity-100"
+        style={{
+          background:
+            'radial-gradient(ellipse at center, rgba(251, 146, 60, 0.16) 0%, rgba(244, 63, 94, 0.1) 42%, transparent 72%)',
+        }}
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-24 left-12 h-64 w-64 rounded-full bg-indigo-100/50 dark:bg-sky-500/15 blur-3xl"
+        className="pointer-events-none hidden sm:block absolute -bottom-24 left-12 h-64 w-64 rounded-full"
+        style={{
+          background:
+            'radial-gradient(circle at center, rgba(99, 102, 241, 0.12) 0%, transparent 70%)',
+        }}
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-24 right-12 h-64 w-64 rounded-full bg-rose-100/45 dark:bg-fuchsia-500/15 blur-3xl"
+        className="pointer-events-none hidden sm:block absolute -bottom-24 right-12 h-64 w-64 rounded-full"
+        style={{
+          background:
+            'radial-gradient(circle at center, rgba(217, 70, 239, 0.11) 0%, transparent 70%)',
+        }}
       />
 
       {/* Desktop 4-Corner Multi-Layer 3D Parallax Floating Cards */}
@@ -190,7 +202,7 @@ export function LumaFloatingHero({
                     animationDelay: `${card.delayMs}ms`,
                   } as CSSProperties
                 }
-                className={`ef-floating-card ${card.floatClass} ${card.sizeClass} rounded-2xl border border-white/90 bg-white/95 dark:border-white/15 dark:bg-slate-900/85 p-2 text-left shadow-[0_18px_38px_-14px_rgba(15,23,42,0.15)] dark:shadow-[0_18px_38px_-14px_rgba(2,6,23,0.65)] ring-1 ring-slate-900/5 dark:ring-white/10 backdrop-blur-md cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600`}
+                className={`ef-floating-card ${card.floatClass} ${card.sizeClass} rounded-2xl border border-white/90 bg-white/95 dark:border-white/15 dark:bg-slate-900/90 p-2 text-left shadow-[0_18px_38px_-14px_rgba(15,23,42,0.15)] dark:shadow-[0_18px_38px_-14px_rgba(2,6,23,0.65)] ring-1 ring-slate-900/5 dark:ring-white/10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600`}
               >
                 <div className="aspect-[16/10] w-full overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800">
                   <EventBanner
@@ -300,4 +312,4 @@ export function LumaFloatingHero({
       </div>
     </section>
   );
-}
+});

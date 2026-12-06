@@ -36,6 +36,7 @@ import {
   EVENT_STATUS_META,
   formatDateTimeVN,
   formatShortDateVN,
+  isRegistrationCheckedIn,
 } from '../utils/formatters';
 import type {
   AppUser,
@@ -135,10 +136,7 @@ export function EventDetailModal({
 
   const canLeaveFeedback =
     Boolean(currentUser) &&
-    (existingRegistration?.status === 'attended' ||
-      (activeEvent.status === 'completed' &&
-        existingRegistration &&
-        existingRegistration.status !== 'cancelled'));
+    isRegistrationCheckedIn(existingRegistration?.status, existingRegistration?.checkedInAt);
 
   const mapsSearchUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
     activeEvent.location
@@ -580,14 +578,14 @@ export function EventDetailModal({
                 )}
               </div>
 
-              {canLeaveFeedback && (
+              {canLeaveFeedback ? (
                 <form
                   onSubmit={handleSendFeedback}
                   className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-400/30 bg-indigo-50/50 dark:bg-indigo-500/10 space-y-3"
                 >
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      Gửi đánh giá của bạn
+                      Gửi đánh giá của bạn (đã xác nhận check-in)
                     </span>
                     <div className="flex items-center gap-1">
                       {[1, 2, 3, 4, 5].map((star) => (
@@ -627,6 +625,10 @@ export function EventDetailModal({
                     </button>
                   </div>
                 </form>
+              ) : (
+                <div className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-slate-950/55 text-xs text-slate-500 dark:text-slate-400">
+                  Chỉ người tham dự đã quét mã QR check-in thành công mới có thể gửi đánh giá cho sự kiện này.
+                </div>
               )}
 
               {eventFeedbacks.length === 0 ? (

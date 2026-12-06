@@ -37,7 +37,6 @@ function generateStars(count: number): StarParticle[] {
     let ny: number;
 
     if (inMilkyWayBand) {
-      // Diagonal band running from bottom-left (0, 1) toward top-right (1, 0)
       const t = rand();
       const spread = (rand() + rand() - 1) * 0.22;
       nx = Math.min(0.99, Math.max(0.01, t + spread * 0.65));
@@ -48,7 +47,7 @@ function generateStars(count: number): StarParticle[] {
     }
 
     const sizeBias = rand();
-    const radius = 0.8 + Math.pow(sizeBias, 1.8) * 1.2; // 0.8px - 2.0px
+    const radius = 0.8 + Math.pow(sizeBias, 1.8) * 1.2;
     const baseAlpha = inMilkyWayBand
       ? 0.28 + rand() * 0.56
       : 0.22 + rand() * 0.48;
@@ -67,16 +66,17 @@ function generateStars(count: number): StarParticle[] {
   return stars;
 }
 
-const STARS = generateStars(158);
+const DESKTOP_STARS = generateStars(150);
+const MOBILE_STARS = generateStars(58);
 
-export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
+export const AmbientBackground: React.FC<AmbientBackgroundProps> = React.memo(({
   theme,
   enabled,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const parallaxRef = useRef<HTMLDivElement | null>(null);
 
-  // Dark mode canvas starfield (paused when hidden or reduced motion)
+  // Dark mode canvas starfield (static crisp stars on mobile/reduced-motion; scroll-paused 24fps twinkle on desktop)
   useEffect(() => {
     if (theme !== 'dark' || !enabled) {
       return;
@@ -84,38 +84,34 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
 
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
     const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const coarseQuery = window.matchMedia('(pointer: coarse)');
     let prefersReducedMotion = motionQuery.matches;
+    let isCompactOrTouch = window.innerWidth < 768 || coarseQuery.matches;
     let animationFrameId: number | null = null;
+    let scrollResumeTimer: number | null = null;
+    let isScrolling = false;
+    let lastDrawTime = 0;
     let width = 0;
     let height = 0;
     let dpr = 1;
-
-    const resize = () => {
-      const parent = canvas.parentElement;
-      if (!parent) return;
-      width = parent.clientWidth || window.innerWidth;
-      height = parent.clientHeight || window.innerHeight;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.max(1, Math.floor(width * dpr));
-      canvas.height = Math.max(1, Math.floor(height * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
 
     const drawFrame = (timeMs: number) => {
       if (width === 0 || height === 0) return;
       ctx.clearRect(0, 0, width, height);
       const t = timeMs * 0.001;
+      const stars = isCompactOrTouch ? MOBILE_STARS : DESKTOP_STARS;
+      const staticRender = prefersReducedMotion || isCompactOrTouch;
 
-      for (let i = 0; i < STARS.length; i++) {
-        const s = STARS[i];
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i];
         const x = s.nx * width;
         const y = s.ny * height;
-        const twinkle = prefersReducedMotion
-          ? 1
+        const twinkle = staticRender
+          ? 0.92
           : 0.62 + 0.38 * Math.sin(t * s.twinkleSpeed + s.twinklePhase);
         const alpha = Math.max(0.1, Math.min(0.95, s.baseAlpha * twinkle));
 
@@ -125,7 +121,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
         ctx.arc(x, y, s.radius, 0, Math.PI * 2);
         ctx.fill();
 
-        if (s.radius >= 1.55) {
+        if (!isCompactOrTouch && s.radius >= 1.55) {
           ctx.globalAlpha = alpha * 0.22;
           ctx.beginPath();
           ctx.arc(x, y, s.radius * 2.4, 0, Math.PI * 2);
@@ -136,28 +132,64 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
       ctx.globalAlpha = 1;
     };
 
-    const startLoop = () => {
-      if (animationFrameId !== null) return;
-      if (prefersReducedMotion) {
-        drawFrame(0);
-        return;
-      }
-      const tick = (now: number) => {
-        if (document.hidden) {
-          animationFrameId = null;
-          return;
-        }
-        drawFrame(now);
-        animationFrameId = window.requestAnimationFrame(tick);
-      };
-      animationFrameId = window.requestAnimationFrame(tick);
-    };
-
     const stopLoop = () => {
       if (animationFrameId !== null) {
         window.cancelAnimationFrame(animationFrameId);
         animationFrameId = null;
       }
+    };
+
+    const startLoop = () => {
+      if (animationFrameId !== null) return;
+      if (prefersReducedMotion || isCompactOrTouch) {
+        drawFrame(0);
+        return;
+      }
+
+      const tick = (now: number) => {
+        if (document.hidden || isScrolling || prefersReducedMotion || isCompactOrTouch) {
+          animationFrameId = null;
+          return;
+        }
+        // ~24fps twinkle is visually seamless while cutting GPU canvas redraws by 60%
+        if (now - lastDrawTime >= 42) {
+          lastDrawTime = now;
+          drawFrame(now);
+        }
+        animationFrameId = window.requestAnimationFrame(tick);
+      };
+      animationFrameId = window.requestAnimationFrame(tick);
+    };
+
+    const resize = () => {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      isCompactOrTouch = window.innerWidth < 768 || coarseQuery.matches;
+      width = parent.clientWidth || window.innerWidth;
+      height = parent.clientHeight || window.innerHeight;
+      dpr = isCompactOrTouch
+        ? Math.min(window.devicePixelRatio || 1, 1.25)
+        : Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.max(1, Math.floor(width * dpr));
+      canvas.height = Math.max(1, Math.floor(height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawFrame(performance.now());
+    };
+
+    const handleScroll = () => {
+      if (prefersReducedMotion || isCompactOrTouch) return;
+      isScrolling = true;
+      stopLoop();
+      if (scrollResumeTimer !== null) {
+        window.clearTimeout(scrollResumeTimer);
+      }
+      scrollResumeTimer = window.setTimeout(() => {
+        isScrolling = false;
+        scrollResumeTimer = null;
+        if (!document.hidden) {
+          startLoop();
+        }
+      }, 150);
     };
 
     const handleVisibilityChange = () => {
@@ -178,18 +210,23 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     startLoop();
 
     window.addEventListener('resize', resize, { passive: true });
+    window.addEventListener('scroll', handleScroll, { passive: true });
     document.addEventListener('visibilitychange', handleVisibilityChange);
     motionQuery.addEventListener('change', handleMotionChange);
 
     return () => {
       stopLoop();
+      if (scrollResumeTimer !== null) {
+        window.clearTimeout(scrollResumeTimer);
+      }
       window.removeEventListener('resize', resize);
+      window.removeEventListener('scroll', handleScroll);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       motionQuery.removeEventListener('change', handleMotionChange);
     };
   }, [theme, enabled]);
 
-  // Subtle GPU-accelerated mouse parallax (max +-10px) in Dark Mode
+  // Subtle GPU-accelerated mouse parallax (desktop fine-pointer only)
   useEffect(() => {
     const target = parallaxRef.current;
     if (!target) return;
@@ -200,8 +237,8 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     }
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const finePointer = window.matchMedia('(pointer: fine)').matches;
-    if (reducedMotion || !finePointer) {
+    const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    if (reducedMotion || !finePointer || window.innerWidth < 768) {
       target.style.transform = 'translate3d(0px, 0px, 0px)';
       return;
     }
@@ -227,8 +264,8 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     const handleMouseMove = (e: MouseEvent) => {
       const vw = window.innerWidth || 1;
       const vh = window.innerHeight || 1;
-      const nx = (e.clientX / vw - 0.5) * 2; // -1 to 1
-      const ny = (e.clientY / vh - 0.5) * 2; // -1 to 1
+      const nx = (e.clientX / vw - 0.5) * 2;
+      const ny = (e.clientY / vh - 0.5) * 2;
       targetX = Math.max(-10, Math.min(10, -nx * 9));
       targetY = Math.max(-10, Math.min(10, -ny * 9));
 
@@ -248,6 +285,7 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
     <div
       aria-hidden="true"
       className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden"
+      style={{ transform: 'translate3d(0, 0, 0)', contain: 'strict' }}
     >
       {theme === 'dark' ? (
         enabled ? (
@@ -261,42 +299,24 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
               }}
             />
 
-            {/* Diagonal Milky Way Nebula Wash */}
-            <div className="absolute inset-0 ef-nebula-breathe">
-              <div
-                className="absolute -bottom-[18%] -left-[14%] w-[75vw] h-[65vh] rounded-full blur-[120px] opacity-60"
-                style={{
-                  background:
-                    'radial-gradient(circle at center, rgba(56, 189, 248, 0.14) 0%, rgba(79, 70, 229, 0.1) 48%, transparent 75%)',
-                }}
-              />
-              <div
-                className="absolute top-[16%] left-[18%] w-[68vw] h-[56vh] -rotate-12 rounded-full blur-[130px] opacity-70"
-                style={{
-                  background:
-                    'radial-gradient(ellipse at center, rgba(139, 92, 246, 0.18) 0%, rgba(168, 85, 247, 0.11) 46%, transparent 76%)',
-                }}
-              />
-              <div
-                className="absolute -top-[16%] -right-[10%] w-[62vw] h-[58vh] rounded-full blur-[120px] opacity-55"
-                style={{
-                  background:
-                    'radial-gradient(circle at center, rgba(59, 130, 246, 0.16) 0%, rgba(99, 102, 241, 0.09) 52%, transparent 78%)',
-                }}
-              />
-              <div
-                className="absolute -bottom-[14%] right-[8%] w-[58vw] h-[50vh] rounded-full blur-[125px] opacity-55"
-                style={{
-                  background:
-                    'radial-gradient(circle at center, rgba(217, 70, 239, 0.12) 0%, rgba(168, 85, 247, 0.08) 48%, transparent 75%)',
-                }}
-              />
-            </div>
+            {/* Pure Radial-Gradient Milky Way Nebula Wash (Zero CSS filter:blur overhead) */}
+            <div
+              className="absolute inset-0 ef-nebula-breathe"
+              style={{
+                background: [
+                  'radial-gradient(ellipse 68% 58% at 15% 88%, rgba(56, 189, 248, 0.13) 0%, rgba(79, 70, 229, 0.07) 42%, transparent 72%)',
+                  'radial-gradient(ellipse 62% 52% at 52% 45%, rgba(139, 92, 246, 0.17) 0%, rgba(168, 85, 247, 0.09) 45%, transparent 74%)',
+                  'radial-gradient(ellipse 56% 52% at 86% 14%, rgba(59, 130, 246, 0.15) 0%, rgba(99, 102, 241, 0.07) 48%, transparent 74%)',
+                  'radial-gradient(ellipse 52% 45% at 78% 86%, rgba(217, 70, 239, 0.11) 0%, rgba(168, 85, 247, 0.06) 46%, transparent 72%)',
+                ].join(', '),
+              }}
+            />
 
-            {/* Overscaled Starfield Canvas Layer with Soft Mouse Parallax */}
+            {/* Overscaled Starfield Canvas Layer with Soft Desktop Parallax */}
             <div
               ref={parallaxRef}
-              className="absolute -inset-4 will-change-transform"
+              className="absolute -inset-4"
+              style={{ transform: 'translate3d(0, 0, 0)' }}
             >
               <canvas ref={canvasRef} className="w-full h-full block" />
             </div>
@@ -312,17 +332,24 @@ export const AmbientBackground: React.FC<AmbientBackgroundProps> = ({
           {/* Clean Light Base */}
           <div className="absolute inset-0 bg-[#F8FAFC]" />
 
-          {/* Soft Pastel Sky Clouds (Light Mode Only, Zero Stars) */}
+          {/* Pure Radial-Gradient Soft Pastel Sky Clouds (Zero filter:blur overhead) */}
           {enabled && (
-            <div className="absolute inset-0 overflow-hidden">
-              <div className="ef-cloud-drift-a absolute -top-[14%] -left-[8%] w-[58vw] h-[46vh] rounded-full bg-sky-200/45 blur-[110px]" />
-              <div className="ef-cloud-drift-b absolute top-[12%] -right-[10%] w-[54vw] h-[44vh] rounded-full bg-teal-100/45 blur-[115px]" />
-              <div className="ef-cloud-drift-c absolute -bottom-[14%] left-[18%] w-[62vw] h-[48vh] rounded-full bg-indigo-100/35 blur-[125px]" />
-              <div className="ef-cloud-drift-a absolute top-[45%] left-[6%] w-[40vw] h-[34vh] rounded-full bg-cyan-100/40 blur-[100px]" />
-            </div>
+            <div
+              className="absolute inset-0 overflow-hidden"
+              style={{
+                background: [
+                  'radial-gradient(ellipse 55% 44% at 12% 10%, rgba(186, 230, 253, 0.45) 0%, rgba(186, 230, 253, 0.15) 45%, transparent 74%)',
+                  'radial-gradient(ellipse 52% 42% at 88% 24%, rgba(204, 251, 241, 0.48) 0%, rgba(204, 251, 241, 0.15) 46%, transparent 74%)',
+                  'radial-gradient(ellipse 58% 46% at 52% 88%, rgba(224, 231, 255, 0.42) 0%, rgba(224, 231, 255, 0.14) 48%, transparent 75%)',
+                  'radial-gradient(ellipse 42% 36% at 24% 58%, rgba(207, 250, 254, 0.42) 0%, transparent 72%)',
+                ].join(', '),
+              }}
+            />
           )}
         </>
       )}
     </div>
   );
-};
+});
+
+AmbientBackground.displayName = 'AmbientBackground';

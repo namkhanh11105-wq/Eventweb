@@ -429,6 +429,8 @@ export function EventImagePicker({
                   <img
                     src={preset.url}
                     alt={preset.label}
+                    loading="lazy"
+                    decoding="async"
                     className="w-full h-12 object-cover"
                   />
                   <div className="px-1.5 py-1 text-[10px] font-medium text-slate-700 dark:text-slate-200 truncate bg-white dark:bg-slate-900">

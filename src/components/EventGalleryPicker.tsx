@@ -415,6 +415,8 @@ export function EventGalleryPicker({
                     <img
                       src={img.url}
                       alt={img.caption || `Ảnh địa điểm #${idx + 1}`}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={() =>
                         setBrokenIds((prev) => ({ ...prev, [img.id]: true }))

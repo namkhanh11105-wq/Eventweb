@@ -7,9 +7,16 @@ interface EventBannerProps {
   alt: string;
   category?: string;
   className?: string;
+  loading?: 'lazy' | 'eager';
 }
 
-export function EventBanner({ src, alt, category, className = '' }: EventBannerProps) {
+export function EventBanner({
+  src,
+  alt,
+  category,
+  className = '',
+  loading = 'lazy',
+}: EventBannerProps) {
   const [hasError, setHasError] = useState(false);
 
   useEffect(() => {
@@ -28,14 +35,20 @@ export function EventBanner({ src, alt, category, className = '' }: EventBannerP
       >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-10 -right-10 w-36 h-36 rounded-full bg-white/15 blur-2xl"
+          className="pointer-events-none absolute -top-10 -right-10 w-36 h-36 rounded-full"
+          style={{
+            background: 'radial-gradient(circle, rgba(255,255,255,0.18) 0%, transparent 70%)',
+          }}
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -bottom-10 -left-10 w-36 h-36 rounded-full bg-black/15 blur-2xl"
+          className="pointer-events-none absolute -bottom-10 -left-10 w-36 h-36 rounded-full"
+          style={{
+            background: 'radial-gradient(circle, rgba(0,0,0,0.18) 0%, transparent 70%)',
+          }}
         />
         <div className="relative flex flex-col items-center max-w-xs">
-          <span className="w-10 h-10 rounded-xl bg-white/15 border border-white/25 backdrop-blur-xs flex items-center justify-center mb-2 text-white shadow-xs">
+          <span className="w-10 h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center mb-2 text-white shadow-xs">
             <Calendar className="w-5 h-5" strokeWidth={1.75} />
           </span>
           {category && (
@@ -55,6 +68,8 @@ export function EventBanner({ src, alt, category, className = '' }: EventBannerP
     <img
       src={trimmedSrc}
       alt={alt}
+      loading={loading}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setHasError(true)}
       className={`object-cover ${className}`}

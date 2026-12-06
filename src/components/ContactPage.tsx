@@ -169,7 +169,7 @@ export function ContactPage({
   return (
     <div className="space-y-8">
       {/* Page Header */}
-      <section className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl p-6 sm:p-8">
+      <section className="bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 rounded-2xl p-6 sm:p-8">
         <div className="max-w-2xl space-y-2.5">
           <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50/80 border border-indigo-200/70 dark:text-indigo-200 dark:bg-indigo-500/15 dark:border-indigo-400/30 px-2.5 py-1 rounded-md">
             <Phone className="w-3.5 h-3.5" />
@@ -189,7 +189,7 @@ export function ContactPage({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
         {/* Left Column: Official Contact Info + Copy Buttons + Quick Links + FAQ */}
         <div className="lg:col-span-5 space-y-6">
-          <section className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-md border border-slate-200/80 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-5">
+          <section className="bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-white/10 pb-4">
               <div>
                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -391,7 +391,7 @@ export function ContactPage({
           </section>
 
           {/* Smooth Accordion FAQ */}
-          <section className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-md border border-slate-200/80 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-4">
+          <section className="bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center gap-2">
               <HelpCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               <h2 className="text-base font-bold text-slate-900 dark:text-white">Câu hỏi thường gặp (FAQ)</h2>
@@ -430,7 +430,7 @@ export function ContactPage({
 
         {/* Right Column: Consultation Request Form -> Firestore */}
         <div className="lg:col-span-7">
-          <section className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl p-5 sm:p-8 space-y-6">
+          <section className="bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 rounded-2xl p-5 sm:p-8 space-y-6">
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-white/10 pb-4">
               <div>
                 <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">

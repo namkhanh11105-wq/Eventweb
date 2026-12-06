@@ -18,15 +18,26 @@ export function prefersReducedMotion(): boolean {
 /* Zero-rerender Pointer Spotlight Helper for Interactive Cards               */
 /* -------------------------------------------------------------------------- */
 
-export function handleSpotlightMove(e: MouseEvent<HTMLElement>): void {
-  if (prefersReducedMotion()) return;
-  const target = e.currentTarget;
-  const rect = target.getBoundingClientRect();
-  target.style.setProperty('--ef-mx', `${e.clientX - rect.left}px`);
-  target.style.setProperty('--ef-my', `${e.clientY - rect.top}px`);
-}
-
+const pendingSpotlightRafs = new WeakMap<HTMLElement, number>();
 const pendingTiltRafs = new WeakMap<HTMLElement, number>();
+
+export function handleSpotlightMove(e: MouseEvent<HTMLElement>): void {
+  if (!canUsePointer3D()) return;
+  const target = e.currentTarget;
+  const clientX = e.clientX;
+  const clientY = e.clientY;
+  const prevRaf = pendingSpotlightRafs.get(target);
+  if (prevRaf !== undefined) {
+    cancelAnimationFrame(prevRaf);
+  }
+  const rafId = requestAnimationFrame(() => {
+    const rect = target.getBoundingClientRect();
+    target.style.setProperty('--ef-mx', `${(clientX - rect.left).toFixed(1)}px`);
+    target.style.setProperty('--ef-my', `${(clientY - rect.top).toFixed(1)}px`);
+    pendingSpotlightRafs.delete(target);
+  });
+  pendingSpotlightRafs.set(target, rafId);
+}
 
 export function canUsePointer3D(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false;
@@ -547,7 +558,7 @@ export function RevealBlock({
           observer.disconnect();
         }
       },
-      { threshold: 0.06, rootMargin: '0px 0px -24px 0px' }
+      { threshold: 0.04, rootMargin: '60px 0px -10px 0px' }
     );
 
     observer.observe(node);

@@ -50,6 +50,7 @@ import {
   updateApprovedOrganizerEvent,
 } from '../services/dataService';
 import { EventImagePicker } from './EventImagePicker';
+import { TicketPricingConfigPanel } from './TicketPricingConfigPanel';
 import {
   DirectionalTabPanel,
   useSlidingIndicator,
@@ -63,11 +64,13 @@ import {
   formatMoneyVND,
   formatNumberVN,
   isEventPaid,
+  isRegistrationCheckedIn,
   PAYMENT_STATUS_META,
   PLATFORM_SERVICE_FEE_PERCENT,
   REGISTRATION_STATUS_META,
   toDatetimeLocalValue,
 } from '../utils/formatters';
+import { playCheckInSound } from '../utils/ticketActions';
 import type {
   AppUser,
   EventItem,
@@ -75,6 +78,8 @@ import type {
   PaymentStatus,
   RegistrationItem,
   RegistrationStatus,
+  TicketTier,
+  TicketType,
 } from '../types';
 
 export type OrganizerManageSubTab = 'checkin' | 'attendees' | 'stats' | 'edit';
@@ -173,7 +178,7 @@ export function OrganizerEventManagePanel({
 
       activeOrders += 1;
       totalTickets += qty;
-      if (r.status === 'attended') {
+      if (isRegistrationCheckedIn(r.status, r.checkedInAt)) {
         checkedInTickets += qty;
         checkedInOrders += 1;
       } else {
@@ -324,15 +329,18 @@ export function OrganizerEventManagePanel({
         });
         setLastResult(result);
         if (result.outcome === 'success') {
+          playCheckInSound('success');
           onNotify(result.message, 'success');
           if (source === 'manual') {
             setManualCode('');
           }
         } else {
+          playCheckInSound('error');
           onNotify(result.message, 'error');
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Không thể xác thực mã check-in.';
+        playCheckInSound('error');
         setLastResult({
           outcome: 'invalid',
           code: rawInput.trim().toUpperCase(),
@@ -502,20 +510,25 @@ export function OrganizerEventManagePanel({
   const filteredAttendees = useMemo(() => {
     const q = attendeeSearch.trim().toLowerCase();
     return eventRegs.filter((r) => {
-      if (attendeeStatusFilter !== 'all' && r.status !== attendeeStatusFilter) return false;
+      if (attendeeStatusFilter === 'attended' || attendeeStatusFilter === 'checked_in') {
+        if (!isRegistrationCheckedIn(r.status, r.checkedInAt)) return false;
+      } else if (attendeeStatusFilter !== 'all' && r.status !== attendeeStatusFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         r.guestName.toLowerCase().includes(q) ||
         r.guestEmail.toLowerCase().includes(q) ||
         r.guestPhone.toLowerCase().includes(q) ||
-        r.ticketCode.toLowerCase().includes(q)
+        r.ticketCode.toLowerCase().includes(q) ||
+        (r.ticketTierName || '').toLowerCase().includes(q)
       );
     });
   }, [eventRegs, attendeeSearch, attendeeStatusFilter]);
 
   const recentCheckedIn = useMemo(() => {
     return eventRegs
-      .filter((r) => r.status === 'attended')
+      .filter((r) => isRegistrationCheckedIn(r.status, r.checkedInAt))
       .sort((a, b) => (b.checkedInAt || b.registeredAt).localeCompare(a.checkedInAt || a.registeredAt))
       .slice(0, 5);
   }, [eventRegs]);
@@ -532,8 +545,10 @@ export function OrganizerEventManagePanel({
         allEvents,
       });
       setLastResult(res);
+      playCheckInSound(res.outcome === 'success' ? 'success' : 'error');
       onNotify(res.message, res.outcome === 'success' ? 'success' : 'error');
     } catch (err) {
+      playCheckInSound('error');
       onNotify(err instanceof Error ? err.message : 'Không thể check-in vé này.', 'error');
     } finally {
       setRowCheckInId(null);
@@ -567,6 +582,13 @@ export function OrganizerEventManagePanel({
   const [editIsPublic, setEditIsPublic] = useState(event.isPublic !== false);
   const [editBannerUrl, setEditBannerUrl] = useState(event.bannerUrl);
   const [editDescription, setEditDescription] = useState(event.description);
+  const [editTicketType, setEditTicketType] = useState<TicketType>(
+    event.ticketType === 'paid' ? 'paid' : 'free'
+  );
+  const [editTicketPrice, setEditTicketPrice] = useState<number>(event.ticketPrice || 0);
+  const [editTicketTiers, setEditTicketTiers] = useState<TicketTier[] | undefined>(
+    event.ticketTiers && event.ticketTiers.length > 0 ? event.ticketTiers : undefined
+  );
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -584,6 +606,11 @@ export function OrganizerEventManagePanel({
     setEditIsPublic(event.isPublic !== false);
     setEditBannerUrl(event.bannerUrl);
     setEditDescription(event.description);
+    setEditTicketType(event.ticketType === 'paid' ? 'paid' : 'free');
+    setEditTicketPrice(event.ticketPrice || 0);
+    setEditTicketTiers(
+      event.ticketTiers && event.ticketTiers.length > 0 ? event.ticketTiers : undefined
+    );
     setEditError(null);
     // Only reset draft fields when switching to another event
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -601,6 +628,7 @@ export function OrganizerEventManagePanel({
         startTime: editStartTime,
         endTime: editEndTime,
         maxSlots: editMaxSlots,
+        ticketTiers: editTicketTiers ?? [],
         status: editStatus,
         isPublic: editIsPublic,
         bannerUrl: editBannerUrl,
@@ -618,7 +646,7 @@ export function OrganizerEventManagePanel({
 
   if (!canManage) {
     return (
-      <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-rose-200 dark:border-rose-400/30 rounded-2xl p-8 text-center space-y-4">
+      <div className="bg-white dark:bg-slate-900/90 border border-rose-200 dark:border-rose-400/30 rounded-2xl p-8 text-center space-y-4">
         <Lock className="w-10 h-10 text-rose-500 mx-auto" />
         <h2 className="text-lg font-bold text-slate-900 dark:text-white">
           Không đủ quyền quản lý sự kiện này
@@ -644,7 +672,7 @@ export function OrganizerEventManagePanel({
   return (
     <div className="space-y-5">
       {/* Top Action & Summary Header */}
-      <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-5">
+      <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
           <div className="space-y-2.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -818,7 +846,7 @@ export function OrganizerEventManagePanel({
         {activeTab === 'checkin' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Left: Camera Scanner + QR Image Upload */}
-            <div className="lg:col-span-6 bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 space-y-4">
+            <div className="lg:col-span-6 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -937,7 +965,7 @@ export function OrganizerEventManagePanel({
 
             {/* Right: Manual Input + Live Check-in Result & Activity */}
             <div className="lg:col-span-6 space-y-5">
-              <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 space-y-4">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5 space-y-4">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <ClipboardCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -1041,7 +1069,7 @@ export function OrganizerEventManagePanel({
               </div>
 
               {/* Recent Check-ins Feed */}
-              <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 space-y-3">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     Check-in gần nhất ({metrics.checkedInOrders})
@@ -1089,7 +1117,7 @@ export function OrganizerEventManagePanel({
 
         {/* TAB 2: ATTENDEE LIST */}
         {activeTab === 'attendees' && (
-          <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden">
+          <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden">
             <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 flex-1">
                 <div className="relative flex-1 sm:max-w-xs">
@@ -1169,7 +1197,7 @@ export function OrganizerEventManagePanel({
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
                       {filteredAttendees.map((reg) => {
-                        const statusMeta = REGISTRATION_STATUS_META[reg.status];
+                        const statusMeta = REGISTRATION_STATUS_META[reg.status] || REGISTRATION_STATUS_META.confirmed;
                         const qty = Math.max(1, Number(reg.ticketQuantity ?? 1));
                         const totalAmount = Number(
                           reg.totalAmount ?? Number(reg.unitPrice ?? 0) * qty
@@ -1178,8 +1206,9 @@ export function OrganizerEventManagePanel({
                         const payStatus: PaymentStatus =
                           reg.paymentStatus || (isPaidTicket ? 'paid' : 'free');
                         const payMeta = PAYMENT_STATUS_META[payStatus];
+                        const isCheckedIn = isRegistrationCheckedIn(reg.status, reg.checkedInAt);
                         const canDirectCheckIn =
-                          reg.status !== 'cancelled' && reg.status !== 'attended';
+                          reg.status !== 'cancelled' && !isCheckedIn;
 
                         return (
                           <tr
@@ -1219,7 +1248,8 @@ export function OrganizerEventManagePanel({
                                 </button>
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                Số lượng: {qty} vé
+                                {reg.ticketTierName ? `${reg.ticketTierName} · ` : ''}
+                                {qty} vé
                               </div>
                             </td>
 
@@ -1255,7 +1285,7 @@ export function OrganizerEventManagePanel({
                                   type="button"
                                   disabled={rowCheckInId === reg.id}
                                   onClick={() => void handleQuickRowCheckIn(reg)}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-60"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer disabled:opacity-60"
                                 >
                                   {rowCheckInId === reg.id ? (
                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1266,7 +1296,7 @@ export function OrganizerEventManagePanel({
                                 </button>
                               ) : (
                                 <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                                  {reg.status === 'attended' ? 'Hoàn tất' : 'Đã đóng'}
+                                  {isCheckedIn ? 'Hoàn tất' : 'Đã đóng'}
                                 </span>
                               )}
                             </td>
@@ -1280,15 +1310,16 @@ export function OrganizerEventManagePanel({
                 {/* Mobile Cards */}
                 <div className="md:hidden divide-y divide-slate-100 dark:divide-white/10">
                   {filteredAttendees.map((reg) => {
-                    const statusMeta = REGISTRATION_STATUS_META[reg.status];
+                    const statusMeta = REGISTRATION_STATUS_META[reg.status] || REGISTRATION_STATUS_META.confirmed;
                     const qty = Math.max(1, Number(reg.ticketQuantity ?? 1));
                     const totalAmount = Number(reg.totalAmount ?? Number(reg.unitPrice ?? 0) * qty);
                     const isPaidTicket = reg.ticketType === 'paid' || totalAmount > 0;
                     const payStatus: PaymentStatus =
                       reg.paymentStatus || (isPaidTicket ? 'paid' : 'free');
                     const payMeta = PAYMENT_STATUS_META[payStatus];
+                    const isCheckedIn = isRegistrationCheckedIn(reg.status, reg.checkedInAt);
                     const canDirectCheckIn =
-                      reg.status !== 'cancelled' && reg.status !== 'attended';
+                      reg.status !== 'cancelled' && !isCheckedIn;
 
                     return (
                       <div key={reg.id} className="p-4 space-y-2.5">
@@ -1314,7 +1345,7 @@ export function OrganizerEventManagePanel({
                               {reg.ticketCode}
                             </span>
                             <span className="text-slate-500 dark:text-slate-400">
-                              ({qty} vé)
+                              {reg.ticketTierName ? `(${reg.ticketTierName} · ${qty} vé)` : `(${qty} vé)`}
                             </span>
                             <span
                               className={`px-2 py-0.5 text-[10px] font-semibold border rounded-md ${payMeta.bgClass} ${payMeta.textClass}`}
@@ -1329,7 +1360,7 @@ export function OrganizerEventManagePanel({
                               type="button"
                               disabled={rowCheckInId === reg.id}
                               onClick={() => void handleQuickRowCheckIn(reg)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-60"
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer disabled:opacity-60"
                             >
                               {rowCheckInId === reg.id ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1353,7 +1384,7 @@ export function OrganizerEventManagePanel({
         {activeTab === 'stats' && (
           <div className="space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-              <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-indigo-200/80 dark:border-indigo-400/25 rounded-2xl p-4 space-y-1">
+              <div className="bg-white dark:bg-slate-900/90 border border-indigo-200/80 dark:border-indigo-400/25 rounded-2xl p-4 space-y-1">
                 <div className="flex items-center justify-between text-xs font-medium text-indigo-700 dark:text-indigo-300">
                   <span>Doanh thu vé sự kiện</span>
                   <Wallet className="w-4 h-4 shrink-0" />
@@ -1369,7 +1400,7 @@ export function OrganizerEventManagePanel({
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-4 space-y-1">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-4 space-y-1">
                 <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
                   <span>Giá vé niêm yết</span>
                   <Coins className="w-4 h-4 text-amber-500 shrink-0" />
@@ -1384,7 +1415,7 @@ export function OrganizerEventManagePanel({
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-4 space-y-1">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-4 space-y-1">
                 <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
                   <span>Vé đã bán / Quy mô</span>
                   <Ticket className="w-4 h-4 text-indigo-500 shrink-0" />
@@ -1397,7 +1428,7 @@ export function OrganizerEventManagePanel({
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-emerald-200/80 dark:border-emerald-400/25 rounded-2xl p-4 space-y-1">
+              <div className="bg-white dark:bg-slate-900/90 border border-emerald-200/80 dark:border-emerald-400/25 rounded-2xl p-4 space-y-1">
                 <div className="flex items-center justify-between text-xs font-medium text-emerald-700 dark:text-emerald-300">
                   <span>Tỷ lệ Check-in thực tế</span>
                   <TrendingUp className="w-4 h-4 shrink-0" />
@@ -1420,7 +1451,7 @@ export function OrganizerEventManagePanel({
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
               {/* Ticket Distribution BarChart */}
-              <div className="lg:col-span-7 bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 space-y-4">
+              <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5 space-y-4">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                     Biểu đồ lượng vé &amp; trạng thái tham dự
@@ -1493,7 +1524,7 @@ export function OrganizerEventManagePanel({
               </div>
 
               {/* Financial & Revenue Breakdown Pie/Detail Card */}
-              <div className="lg:col-span-5 bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 flex flex-col justify-between space-y-4">
+              <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5 flex flex-col justify-between space-y-4">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                     Cơ cấu doanh thu &amp; phí nền tảng
@@ -1577,12 +1608,54 @@ export function OrganizerEventManagePanel({
                 </div>
               </div>
             </div>
+
+            {event.ticketTiers && event.ticketTiers.length > 0 && (
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5 space-y-3">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Chi tiết bán vé theo từng hạng vé
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {event.ticketTiers.map((tier) => {
+                    const sold = Math.max(0, Number(tier.soldCount || 0));
+                    const cap = Math.max(1, Number(tier.maxSlots || 1));
+                    const pct = Math.min(100, Math.round((sold / cap) * 100));
+                    return (
+                      <div
+                        key={tier.id}
+                        className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white">
+                            {tier.name}
+                          </span>
+                          <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-300 tabular-nums">
+                            {tier.price > 0 ? formatMoneyVND(tier.price) : 'Miễn phí'}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-200 dark:bg-white/10 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-indigo-600 dark:bg-indigo-400 rounded-full"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span>
+                            Đã bán: <strong className="text-slate-800 dark:text-slate-200">{sold}/{cap}</strong> ({pct}%)
+                          </span>
+                          <span>Doanh thu: {formatMoneyVND(sold * tier.price)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         {/* TAB 4: EDIT APPROVED EVENT DETAILS */}
         {activeTab === 'edit' && (
-          <div className="bg-white dark:bg-slate-900/80 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 sm:p-6">
+          <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5 sm:p-6">
             <div className="mb-5 pb-4 border-b border-slate-100 dark:border-white/10">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 Chỉnh sửa thông tin sự kiện đã duyệt
@@ -1683,12 +1756,25 @@ export function OrganizerEventManagePanel({
                     min={Math.max(1, metrics.totalTickets)}
                     max={50000}
                     required
+                    disabled={Boolean(editTicketTiers && editTicketTiers.length > 0)}
                     value={editMaxSlots}
                     onChange={(e) => setEditMaxSlots(Number(e.target.value))}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 tabular-nums"
+                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400 tabular-nums disabled:opacity-60"
                   />
                 </div>
               </div>
+
+              <TicketPricingConfigPanel
+                ticketType={editTicketType}
+                ticketPrice={editTicketPrice}
+                maxSlots={editMaxSlots}
+                minSlots={Math.max(1, metrics.totalTickets)}
+                ticketTiers={editTicketTiers}
+                onChangeTicketType={setEditTicketType}
+                onChangeTicketPrice={setEditTicketPrice}
+                onChangeMaxSlots={setEditMaxSlots}
+                onChangeTicketTiers={setEditTicketTiers}
+              />
 
               <div className="flex items-center gap-2.5 pt-1">
                 <input

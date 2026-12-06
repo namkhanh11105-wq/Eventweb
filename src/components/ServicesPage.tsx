@@ -103,10 +103,14 @@ export function ServicesPage({
   return (
     <div className="space-y-12">
       {/* Page Hero: Capability Overview */}
-      <section className="relative overflow-hidden bg-white dark:bg-slate-900/70 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-3xl p-6 sm:p-10">
+      <section className="relative overflow-hidden bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 rounded-3xl p-6 sm:p-10">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-20 right-0 h-64 w-96 rounded-full bg-gradient-to-l from-orange-100/60 via-rose-100/40 to-transparent dark:from-indigo-500/20 dark:via-purple-500/15 dark:to-transparent blur-3xl"
+          className="pointer-events-none absolute -top-20 right-0 h-64 w-96 rounded-full"
+          style={{
+            background:
+              'radial-gradient(ellipse at center, rgba(251, 146, 60, 0.14) 0%, rgba(244, 63, 94, 0.08) 45%, transparent 72%)',
+          }}
         />
         <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           <div className="lg:col-span-7 space-y-4">
@@ -191,7 +195,7 @@ export function ServicesPage({
               ref={filterTabRef}
               role="tablist"
               aria-label="Lọc dịch vụ theo loại hình sự kiện"
-              className="relative inline-flex items-center gap-1 p-1 bg-slate-100/90 border border-slate-200/80 dark:bg-slate-900/75 dark:border-white/15 dark:backdrop-blur-md rounded-full"
+              className="relative inline-flex items-center gap-1 p-1 bg-slate-100/90 border border-slate-200/80 dark:bg-slate-900/88 dark:border-white/15 rounded-full"
             >
               <span
                 aria-hidden="true"
@@ -248,7 +252,7 @@ export function ServicesPage({
                   <div
                     onMouseMove={(e) => handle3DTiltMove(e, 4, true)}
                     onMouseLeave={handle3DTiltLeave}
-                    className="ef-spotlight-card ef-service-3d bg-white dark:bg-slate-900/75 dark:backdrop-blur-md border border-slate-200/80 dark:border-white/10 rounded-3xl p-6 sm:p-7 h-full flex flex-col justify-between hover:border-orange-200 dark:hover:border-indigo-400/40"
+                    className="ef-spotlight-card ef-service-3d bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/10 rounded-3xl p-6 sm:p-7 h-full flex flex-col justify-between hover:border-orange-200 dark:hover:border-indigo-400/40"
                   >
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -328,13 +332,19 @@ export function ServicesPage({
             <div
               onMouseMove={(e) => handle3DTiltMove(e, 4, true)}
               onMouseLeave={handle3DTiltLeave}
-              className="ef-spotlight-card-dark ef-service-3d relative bg-slate-950 dark:bg-slate-900/90 dark:border dark:border-indigo-400/25 dark:backdrop-blur-xl text-white rounded-3xl p-6 sm:p-8 h-full flex flex-col justify-between"
+              className="ef-spotlight-card-dark ef-service-3d relative bg-slate-950 dark:bg-slate-900/92 dark:border dark:border-indigo-400/25 text-white rounded-3xl p-6 sm:p-8 h-full flex flex-col justify-between"
             >
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 rounded-[inherit] overflow-hidden"
               >
-                <div className="absolute -right-12 -top-12 h-52 w-52 rounded-full bg-gradient-to-br from-rose-500/25 via-orange-500/20 to-transparent dark:from-indigo-500/25 dark:via-purple-500/20 blur-2xl" />
+                <div
+                  className="absolute -right-12 -top-12 h-52 w-52 rounded-full"
+                  style={{
+                    background:
+                      'radial-gradient(circle, rgba(244, 63, 94, 0.22) 0%, rgba(139, 92, 246, 0.14) 48%, transparent 72%)',
+                  }}
+                />
               </div>
               <div className="relative space-y-3">
                 <div className="flex items-center gap-2.5">
@@ -372,7 +382,7 @@ export function ServicesPage({
         </div>
 
       {/* Modular System Services Catalog with direct per-service booking */}
-        <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-md border border-slate-200/80 dark:border-white/10 rounded-3xl p-6 sm:p-8 space-y-5">
+        <div className="bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/10 rounded-3xl p-6 sm:p-8 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="inline-flex items-center gap-2 text-xs font-semibold text-rose-600 dark:text-rose-400">
@@ -418,7 +428,7 @@ export function ServicesPage({
                   <div
                     onMouseMove={(e) => handle3DTiltMove(e, 4, true)}
                     onMouseLeave={handle3DTiltLeave}
-                    className="ef-spotlight-card ef-service-3d h-full p-5 rounded-2xl bg-slate-50/70 dark:bg-slate-950/55 border border-slate-200/80 dark:border-white/10 flex flex-col justify-between gap-4 hover:bg-white dark:hover:bg-slate-900/90 hover:border-orange-200 dark:hover:border-indigo-400/40"
+                    className="ef-spotlight-card ef-service-3d h-full p-5 rounded-2xl bg-slate-50/70 dark:bg-slate-950/65 border border-slate-200/80 dark:border-white/10 flex flex-col justify-between gap-4 hover:bg-white dark:hover:bg-slate-900/90 hover:border-orange-200 dark:hover:border-indigo-400/40"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-3">
@@ -478,7 +488,7 @@ export function ServicesPage({
           <div className="relative grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {ORGANIZATION_PROCESS_STEPS.map((item, idx) => (
               <RevealBlock key={item.step} delayMs={idx * 60}>
-                <div className="relative bg-white dark:bg-slate-900/75 dark:backdrop-blur-md border border-slate-200/80 dark:border-white/10 rounded-2xl p-5 h-full flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-white/25">
+                <div className="relative bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/10 rounded-2xl p-5 h-full flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-white/25">
                   <div>
                     <div className="flex items-center gap-3">
                       <div className="w-9 h-9 rounded-xl bg-slate-950 dark:bg-indigo-500 text-white font-mono text-xs font-bold flex items-center justify-center shrink-0">
@@ -505,7 +515,7 @@ export function ServicesPage({
 
       {/* Enterprise Partners & Bottom CTA */}
       <RevealBlock>
-        <section className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-3xl p-6 sm:p-8 space-y-6">
+        <section className="bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 rounded-3xl p-6 sm:p-8 space-y-6">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
               <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">

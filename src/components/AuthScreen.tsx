@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Building2,
-  CalendarDays,
   CheckCircle2,
   Loader2,
   Lock,
@@ -15,6 +14,7 @@ import {
 } from 'lucide-react';
 import { loginAccount, registerAccount, sendPasswordReset } from '../services/dataService';
 import type { AppTheme } from './AmbientBackground';
+import { BrandLogo } from './BrandLogo';
 import { triggerPageProgress } from './MotionPrimitives';
 import { ThemeControls } from './ThemeControls';
 import type { PublicContactInfo } from '../types';
@@ -163,23 +163,32 @@ export function AuthScreen({
       />
       <div
         aria-hidden="true"
-        className="ef-blob-drift-b dark:hidden pointer-events-none absolute -bottom-36 -right-24 h-[30rem] w-[30rem] rounded-full bg-gradient-to-tr from-indigo-200/50 via-sky-100/50 to-rose-100/35 blur-3xl"
+        className="ef-blob-drift-b dark:hidden pointer-events-none absolute -bottom-36 -right-24 h-[30rem] w-[30rem] rounded-full"
+        style={{
+          background:
+            'radial-gradient(circle, rgba(199, 210, 254, 0.45) 0%, rgba(224, 242, 254, 0.3) 50%, transparent 72%)',
+        }}
       />
       <div
         aria-hidden="true"
-        className="dark:hidden pointer-events-none absolute top-1/2 left-1/2 h-80 w-80 -translate-x-1/2 -translate-y-1/2 rounded-full bg-orange-100/35 blur-3xl"
+        className="dark:hidden pointer-events-none absolute top-1/2 left-1/2 h-80 w-80 -translate-x-1/2 -translate-y-1/2 rounded-full"
+        style={{
+          background: 'radial-gradient(circle, rgba(255, 237, 213, 0.4) 0%, transparent 70%)',
+        }}
       />
 
       {/* Subtle Floating Background Event Cards & Icons */}
       <div aria-hidden="true" className="hidden md:block pointer-events-none select-none">
         <div
           style={{ '--ef-rot': '-7deg', animationDelay: '0ms' } as CSSProperties}
-          className="ef-float-a absolute top-24 left-[6%] lg:left-[10%] w-44 rounded-2xl border border-white/90 bg-white/75 dark:border-white/15 dark:bg-slate-900/80 p-2 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.12)] dark:shadow-slate-950/60 backdrop-blur-md opacity-85"
+          className="ef-float-a absolute top-24 left-[6%] lg:left-[10%] w-44 rounded-2xl border border-white/90 bg-white/85 dark:border-white/15 dark:bg-slate-900/90 p-2 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.12)] dark:shadow-slate-950/60 opacity-85"
         >
           <div className="aspect-[16/10] w-full overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800">
             <img
               src="/src/assets/images/event_design_workshop_1795132977362.jpg"
               alt=""
+              loading="lazy"
+              decoding="async"
               className="h-full w-full object-cover"
             />
           </div>
@@ -191,12 +200,14 @@ export function AuthScreen({
 
         <div
           style={{ '--ef-rot': '6deg', animationDelay: '400ms' } as CSSProperties}
-          className="ef-float-b absolute top-28 right-[6%] lg:right-[10%] w-44 rounded-2xl border border-white/90 bg-white/75 dark:border-white/15 dark:bg-slate-900/80 p-2 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.12)] dark:shadow-slate-950/60 backdrop-blur-md opacity-85"
+          className="ef-float-b absolute top-28 right-[6%] lg:right-[10%] w-44 rounded-2xl border border-white/90 bg-white/85 dark:border-white/15 dark:bg-slate-900/90 p-2 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.12)] dark:shadow-slate-950/60 opacity-85"
         >
           <div className="aspect-[16/10] w-full overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800">
             <img
               src="/src/assets/images/event_music_festival_1795132976683.jpg"
               alt=""
+              loading="lazy"
+              decoding="async"
               className="h-full w-full object-cover"
             />
           </div>
@@ -208,7 +219,7 @@ export function AuthScreen({
 
         <div
           style={{ '--ef-rot': '5deg', animationDelay: '700ms' } as CSSProperties}
-          className="ef-float-c absolute bottom-24 left-[8%] lg:left-[13%] flex items-center gap-2.5 rounded-2xl border border-white/90 bg-white/80 dark:border-white/15 dark:bg-slate-900/80 px-3.5 py-2.5 shadow-[0_14px_30px_-12px_rgba(15,23,42,0.1)] dark:shadow-slate-950/60 backdrop-blur-md opacity-80"
+          className="ef-float-c absolute bottom-24 left-[8%] lg:left-[13%] flex items-center gap-2.5 rounded-2xl border border-white/90 bg-white/90 dark:border-white/15 dark:bg-slate-900/90 px-3.5 py-2.5 shadow-[0_14px_30px_-12px_rgba(15,23,42,0.1)] dark:shadow-slate-950/60 opacity-80"
         >
           <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 text-rose-500 dark:bg-rose-500/20 dark:text-rose-300">
             <QrCode className="h-4 w-4" />
@@ -238,12 +249,9 @@ export function AuthScreen({
         <button
           type="button"
           onClick={onBackPublic}
-          className="inline-flex items-center gap-2.5 rounded-full border border-slate-200/80 bg-white/85 dark:border-white/15 dark:bg-slate-900/80 px-4 py-2 text-sm font-bold tracking-tight text-slate-900 dark:text-white shadow-xs backdrop-blur-md transition-all duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:bg-white dark:hover:bg-slate-800/90 cursor-pointer"
+          className="inline-flex items-center rounded-full border border-slate-200/80 bg-white/85 dark:border-white/15 dark:bg-slate-900/80 px-3.5 py-1.5 shadow-xs backdrop-blur-md transition-all duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:bg-white dark:hover:bg-slate-800/90 cursor-pointer"
         >
-          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gradient-to-br from-rose-500 to-orange-500 text-white">
-            <CalendarDays className="h-3.5 w-3.5" />
-          </span>
-          <span>EventFlow</span>
+          <BrandLogo size={28} textClassName="text-[15px]" />
         </button>
 
         <div className="sm:absolute sm:right-0 sm:top-1/2 sm:-translate-y-1/2">

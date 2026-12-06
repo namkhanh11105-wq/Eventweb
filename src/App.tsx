@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CalendarDays, CheckCircle2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import { AmbientBackground, type AppTheme } from './components/AmbientBackground';
 import { AuthScreen } from './components/AuthScreen';
+import { BrandLogo } from './components/BrandLogo';
 import { TopProgressBar, prefersReducedMotion, triggerPageProgress } from './components/MotionPrimitives';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { UserLayout } from './components/UserLayout';
 import { AdminLayout } from './components/AdminLayout';
 import {
   logoutAccount,
+  subscribeAuditLogs,
   subscribeAuthUser,
   subscribeContactInquiries,
   subscribeEventRegistrationCounts,
@@ -15,6 +17,8 @@ import {
   subscribeFeedbacks,
   subscribePublicContact,
   subscribeRegistrations,
+  subscribeUserNotifications,
+  subscribeUserWaitlist,
   subscribeUsers,
 } from './services/dataService';
 import { DEFAULT_PUBLIC_CONTACT } from './utils/formatters';
@@ -25,6 +29,7 @@ import {
 } from './utils/routes';
 import type {
   AppUser,
+  AuditLogItem,
   ContactInquiry,
   EventItem,
   EventTicketMetrics,
@@ -34,6 +39,8 @@ import type {
   PublicContactInfo,
   PublicPage,
   RegistrationItem,
+  UserNotification,
+  WaitlistEntry,
 } from './types';
 
 interface ToastState {
@@ -83,6 +90,11 @@ export default function App() {
   const [users, setUsers] = useState<AppUser[]>([]);
   const [contactInquiries, setContactInquiries] = useState<ContactInquiry[]>([]);
   const [feedbacks, setFeedbacks] = useState<FeedbackItem[]>([]);
+  const [userWaitlist, setUserWaitlist] = useState<WaitlistEntry[]>([]);
+  const [userNotifications, setUserNotifications] = useState<UserNotification[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const notifsInitializedRef = useRef(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const [publicContact, setPublicContact] = useState<PublicContactInfo>(DEFAULT_PUBLIC_CONTACT);
   const [permissionWarning, setPermissionWarning] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -348,6 +360,11 @@ export default function App() {
           setRegistrations([]);
           setUsers([]);
           setContactInquiries([]);
+          setUserWaitlist([]);
+          setUserNotifications([]);
+          setAuditLogs([]);
+          notifsInitializedRef.current = false;
+          seenNotifIdsRef.current = new Set();
           if (currentRoute.view === 'admin') {
             setPublicPage('discover');
             setSelectedEventId(null);
@@ -391,6 +408,12 @@ export default function App() {
     let unsubRegs: (() => void) | undefined;
     let unsubUsers: (() => void) | undefined;
     let unsubInquiries: (() => void) | undefined;
+    let unsubWaitlist: (() => void) | undefined;
+    let unsubNotifications: (() => void) | undefined;
+    let unsubAuditLogs: (() => void) | undefined;
+
+    notifsInitializedRef.current = false;
+    seenNotifIdsRef.current = new Set();
 
     if (currentUser) {
       unsubRegs = subscribeRegistrations(
@@ -398,17 +421,43 @@ export default function App() {
         setRegistrations,
         handlePermissionError
       );
+      unsubWaitlist = subscribeUserWaitlist(currentUser.uid, setUserWaitlist);
+      unsubNotifications = subscribeUserNotifications(currentUser.uid, (items) => {
+        setUserNotifications(items);
+        if (!notifsInitializedRef.current) {
+          notifsInitializedRef.current = true;
+          items.forEach((n) => seenNotifIdsRef.current.add(n.id));
+        } else {
+          for (const n of items) {
+            if (!seenNotifIdsRef.current.has(n.id)) {
+              seenNotifIdsRef.current.add(n.id);
+              if (!n.read) {
+                showToast(
+                  n.message || n.title,
+                  n.type === 'event_rejected' ? 'error' : 'success'
+                );
+              }
+            }
+          }
+        }
+      });
+
       if (currentUser.role === 'admin') {
         unsubUsers = subscribeUsers(setUsers, handlePermissionError);
         unsubInquiries = subscribeContactInquiries(setContactInquiries, handlePermissionError);
+        unsubAuditLogs = subscribeAuditLogs(setAuditLogs, handlePermissionError);
       } else {
         setUsers([]);
         setContactInquiries([]);
+        setAuditLogs([]);
       }
     } else {
       setRegistrations([]);
       setUsers([]);
       setContactInquiries([]);
+      setUserWaitlist([]);
+      setUserNotifications([]);
+      setAuditLogs([]);
     }
 
     return () => {
@@ -418,6 +467,9 @@ export default function App() {
       unsubRegs?.();
       unsubUsers?.();
       unsubInquiries?.();
+      unsubWaitlist?.();
+      unsubNotifications?.();
+      unsubAuditLogs?.();
     };
   }, [authReady, currentUser]);
 
@@ -434,6 +486,11 @@ export default function App() {
         setPendingServiceBooking(null);
         pendingServiceBookingRef.current = null;
         setPermissionWarning(null);
+        setUserWaitlist([]);
+        setUserNotifications([]);
+        setAuditLogs([]);
+        notifsInitializedRef.current = false;
+        seenNotifIdsRef.current = new Set();
         pushBrowserPath('/');
       });
       showToast('Đã đăng xuất khỏi hệ thống.');
@@ -528,14 +585,7 @@ export default function App() {
           {/* Anti-flicker Navbar Skeleton */}
           <div className="h-14 bg-white/85 dark:bg-slate-950/75 backdrop-blur-md border-b border-slate-200/70 dark:border-white/10 px-4 sm:px-6 lg:px-8 flex items-center justify-between">
             <div className="max-w-7xl w-full mx-auto flex items-center justify-between gap-6">
-              <div className="inline-flex items-center gap-2.5">
-                <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-rose-500 to-orange-500 text-white flex items-center justify-center shadow-xs">
-                  <CalendarDays className="w-4 h-4" />
-                </span>
-                <span className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white">
-                  EventFlow
-                </span>
-              </div>
+              <BrandLogo size={32} />
               <div className="hidden md:flex items-center gap-2">
                 <div className="h-7 w-20 rounded-full bg-slate-200/70 dark:bg-slate-800 animate-pulse" />
                 <div className="h-7 w-20 rounded-full bg-slate-100 dark:bg-slate-800/70 animate-pulse" />
@@ -551,10 +601,10 @@ export default function App() {
               <div className="relative">
                 <span
                   aria-hidden="true"
-                  className="absolute inset-0 rounded-2xl bg-rose-400/20 animate-ping"
+                  className="absolute inset-0 rounded-2xl bg-indigo-500/25 animate-ping"
                 />
-                <div className="relative w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-500 to-orange-500 text-white flex items-center justify-center shadow-lg">
-                  <CalendarDays className="w-6 h-6" />
+                <div className="relative">
+                  <BrandLogo size={48} showText={false} />
                 </div>
               </div>
               <p className="mt-4 text-sm font-semibold text-slate-800 dark:text-slate-100">
@@ -599,9 +649,11 @@ export default function App() {
         <AdminLayout
           currentUser={currentUser}
           events={events}
+          eventsLoading={eventsLoading}
           registrations={registrations}
           users={users}
           contactInquiries={contactInquiries}
+          auditLogs={auditLogs}
           publicContact={publicContact}
           permissionWarning={permissionWarning}
           theme={theme}
@@ -629,6 +681,8 @@ export default function App() {
           pendingServiceBooking={pendingServiceBooking}
           feedbacks={feedbacks}
           publicContact={publicContact}
+          userWaitlist={userWaitlist}
+          userNotifications={userNotifications}
           permissionWarning={permissionWarning}
           adminBadgeCount={adminBadgeCount}
           theme={theme}

@@ -28,11 +28,15 @@ import {
   DEFAULT_PUBLIC_CONTACT,
   generatePaymentReference,
   generateTicketCode,
+  isRegistrationCheckedIn,
+  isTierWithinSaleWindow,
   PLATFORM_SERVICE_FEE_PERCENT,
 } from '../utils/formatters';
 import type {
   AppUser,
   AssignableUserRole,
+  AuditLogAction,
+  AuditLogItem,
   ContactInquiry,
   ContactInquiryInput,
   ContactInquiryStatus,
@@ -53,9 +57,12 @@ import type {
   RegistrationInput,
   RegistrationItem,
   RegistrationStatus,
+  TicketTier,
   TicketType,
   UserAccountStatus,
+  UserNotification,
   UserRole,
+  WaitlistEntry,
 } from '../types';
 
 function requireFirebase() {
@@ -91,6 +98,9 @@ function normalizeUserDoc(uid: string, raw: Record<string, unknown>): AppUser {
     email,
     phone: String(raw.phone ?? '').trim(),
     role,
+    roles: Array.isArray(raw.roles)
+      ? (raw.roles as UserRole[])
+      : [role],
     status,
     lockedReason: raw.lockedReason ? String(raw.lockedReason).trim() : '',
     lockedAt: raw.lockedAt ? String(raw.lockedAt) : '',
@@ -213,12 +223,97 @@ function assertEventMediaSizeSafe(bannerUrl: string, galleryImages: EventGallery
   }
 }
 
-function normalizeEventPricing(raw: Record<string, unknown>): {
+function normalizeTicketTiers(rawTiers?: unknown): TicketTier[] {
+  if (!Array.isArray(rawTiers)) return [];
+  return rawTiers
+    .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+    .map((t, idx) => {
+      const priceNum = Math.round(Number(t.price ?? 0) || 0);
+      const maxNum = Math.max(1, Math.round(Number(t.maxSlots ?? 1) || 1));
+      const soldNum = Math.max(0, Math.round(Number(t.soldCount ?? 0) || 0));
+      return {
+        id: String(t.id || `tier-${idx + 1}`).trim(),
+        name: String(t.name ?? `Hạng vé ${idx + 1}`).trim() || `Hạng vé ${idx + 1}`,
+        price: Math.max(0, priceNum),
+        maxSlots: maxNum,
+        soldCount: soldNum,
+        saleStartTime: t.saleStartTime ? String(t.saleStartTime).trim() : '',
+        saleEndTime: t.saleEndTime ? String(t.saleEndTime).trim() : '',
+        description: t.description ? String(t.description).trim() : '',
+      };
+    });
+}
+
+function resolveTicketTiersForSave(
+  tiersInput?: TicketTier[],
+  existingTiers?: TicketTier[]
+): TicketTier[] | undefined {
+  if (!Array.isArray(tiersInput) || tiersInput.length === 0) {
+    return undefined;
+  }
+  const existingMap = new Map((existingTiers || []).map((t) => [t.id, t]));
+  return tiersInput.map((rawTier, idx) => {
+    const id = String(rawTier.id || `tier-${Date.now()}-${idx}`).trim();
+    const name = String(rawTier.name ?? '').trim();
+    if (!name) {
+      throw new Error(`Vui lòng nhập tên cho hạng vé #${idx + 1}.`);
+    }
+    const price = Math.round(Number(rawTier.price ?? 0) || 0);
+    if (price < 0 || (price > 0 && price < 1000)) {
+      throw new Error(`Hạng vé "${name}": giá vé phải là 0đ (miễn phí) hoặc tối thiểu 1.000đ.`);
+    }
+    const maxSlots = Math.round(Number(rawTier.maxSlots ?? 0) || 0);
+    if (!Number.isFinite(maxSlots) || maxSlots < 1) {
+      throw new Error(`Hạng vé "${name}": số lượng vé phải lớn hơn 0.`);
+    }
+    const prevSold = existingMap.get(id)?.soldCount ?? Math.max(0, Math.round(Number(rawTier.soldCount ?? 0) || 0));
+    if (maxSlots < prevSold) {
+      throw new Error(
+        `Hạng vé "${name}": số lượng tối đa (${maxSlots}) không thể nhỏ hơn số vé đã bán (${prevSold}).`
+      );
+    }
+    const saleStartTime = rawTier.saleStartTime ? toSafeIsoDate(rawTier.saleStartTime, '') : '';
+    const saleEndTime = rawTier.saleEndTime ? toSafeIsoDate(rawTier.saleEndTime, '') : '';
+    if (saleStartTime && saleEndTime && new Date(saleEndTime).getTime() <= new Date(saleStartTime).getTime()) {
+      throw new Error(`Hạng vé "${name}": thời gian kết thúc mở bán phải sau thời gian bắt đầu.`);
+    }
+    return {
+      id,
+      name,
+      price,
+      maxSlots,
+      soldCount: prevSold,
+      saleStartTime,
+      saleEndTime,
+      description: String(rawTier.description ?? '').trim(),
+    };
+  });
+}
+
+function normalizeEventPricing(raw: Record<string, unknown>, ticketTiers?: TicketTier[]): {
   ticketType: TicketType;
   ticketPrice: number;
   platformFeePercent: number;
   platformFeeAmount: number;
 } {
+  if (ticketTiers && ticketTiers.length > 0) {
+    const paidTiers = ticketTiers.filter((t) => t.price > 0);
+    if (paidTiers.length === 0) {
+      return {
+        ticketType: 'free',
+        ticketPrice: 0,
+        platformFeePercent: 0,
+        platformFeeAmount: 0,
+      };
+    }
+    const minPaid = Math.min(...paidTiers.map((t) => t.price));
+    return {
+      ticketType: 'paid',
+      ticketPrice: minPaid,
+      platformFeePercent: PLATFORM_SERVICE_FEE_PERCENT,
+      platformFeeAmount: Math.round((minPaid * PLATFORM_SERVICE_FEE_PERCENT) / 100),
+    };
+  }
   const rawPrice = Number(raw.ticketPrice ?? 0);
   const isPaid = raw.ticketType === 'paid' && Number.isFinite(rawPrice) && rawPrice > 0;
   if (!isPaid) {
@@ -278,7 +373,8 @@ function resolveStrictEventPricing(
 }
 
 function normalizeEventDoc(id: string, raw: Record<string, unknown>): EventItem {
-  const pricing = normalizeEventPricing(raw);
+  const ticketTiers = normalizeTicketTiers(raw.ticketTiers);
+  const pricing = normalizeEventPricing(raw, ticketTiers);
   return {
     id,
     title: String(raw.title ?? ''),
@@ -295,10 +391,12 @@ function normalizeEventDoc(id: string, raw: Record<string, unknown>): EventItem 
     checkedInCount: Number(raw.checkedInCount ?? 0),
     ticketType: pricing.ticketType,
     ticketPrice: pricing.ticketPrice,
+    ...(ticketTiers.length > 0 ? { ticketTiers } : {}),
     platformFeePercent: pricing.platformFeePercent,
     platformFeeAmount: pricing.platformFeeAmount,
     status: (raw.status as EventStatus) || 'upcoming',
     planningStatus: (raw.planningStatus as PlanningStatus) || 'confirmed',
+    rejectionReason: String(raw.rejectionReason ?? '').trim(),
     isPublic: raw.isPublic !== false,
     category: String(raw.category ?? 'Hội thảo / Workshop'),
     organizer: String(raw.organizer ?? 'EventFlow Enterprise'),
@@ -351,6 +449,8 @@ function normalizeRegistrationDoc(id: string, raw: Record<string, unknown>): Reg
     ticketCode: String(raw.ticketCode ?? `EF-${id.slice(-6).toUpperCase()}`),
     ticketQuantity,
     ticketType,
+    ticketTierId: raw.ticketTierId ? String(raw.ticketTierId) : '',
+    ticketTierName: raw.ticketTierName ? String(raw.ticketTierName) : '',
     unitPrice,
     totalAmount,
     paymentStatus: inferredPaymentStatus,
@@ -360,6 +460,8 @@ function normalizeRegistrationDoc(id: string, raw: Record<string, unknown>): Reg
     status,
     registeredAt: String(raw.registeredAt ?? new Date().toISOString()),
     checkedInAt: (raw.checkedInAt as string | null | undefined) ?? null,
+    cancelledAt: (raw.cancelledAt as string | null | undefined) ?? null,
+    cancelledBy: raw.cancelledBy ? String(raw.cancelledBy) : '',
   };
 }
 
@@ -924,7 +1026,7 @@ export function subscribeEventRegistrationCounts(
             };
           }
           metricsByEvent[eventId].totalTickets += qty;
-          if (data.status === 'attended') {
+          if (isRegistrationCheckedIn(data.status, data.checkedInAt)) {
             metricsByEvent[eventId].checkedInTickets += qty;
           }
           if (isPaidOrder) {
@@ -998,6 +1100,7 @@ export async function updateUserRole(params: {
       userRef,
       sanitizeForFirestore({
         role: params.role,
+        roles: [params.role],
         updatedAt: new Date().toISOString(),
       })
     );
@@ -1105,7 +1208,18 @@ export async function createEvent(input: EventFormInput): Promise<EventItem> {
   const safeBannerUrl = String(input.bannerUrl ?? '').trim();
   const safeGalleryImages = normalizeGalleryImages(input.galleryImages);
   assertEventMediaSizeSafe(safeBannerUrl, safeGalleryImages);
-  const pricing = resolveStrictEventPricing(input.ticketType, input.ticketPrice);
+
+  const resolvedTiers = resolveTicketTiersForSave(input.ticketTiers);
+  const pricing =
+    resolvedTiers && resolvedTiers.length > 0
+      ? normalizeEventPricing({}, resolvedTiers)
+      : resolveStrictEventPricing(input.ticketType, input.ticketPrice);
+  const computedMaxSlots =
+    resolvedTiers && resolvedTiers.length > 0
+      ? resolvedTiers.reduce((acc, t) => acc + t.maxSlots, 0)
+      : Number.isFinite(parsedMaxSlots) && parsedMaxSlots > 0
+      ? Math.round(parsedMaxSlots)
+      : 50;
 
   const eventDoc: EventItem = sanitizeForFirestore({
     id: newId,
@@ -1116,15 +1230,17 @@ export async function createEvent(input: EventFormInput): Promise<EventItem> {
     location: String(input.location ?? '').trim(),
     startTime: toSafeIsoDate(input.startTime, nowIso),
     endTime: toSafeIsoDate(input.endTime, nowIso),
-    maxSlots: Number.isFinite(parsedMaxSlots) && parsedMaxSlots > 0 ? Math.round(parsedMaxSlots) : 50,
+    maxSlots: computedMaxSlots,
     registeredCount: 0,
     checkedInCount: 0,
     ticketType: pricing.ticketType,
     ticketPrice: pricing.ticketPrice,
+    ...(resolvedTiers ? { ticketTiers: resolvedTiers } : {}),
     platformFeePercent: pricing.platformFeePercent,
     platformFeeAmount: pricing.platformFeeAmount,
     status: input.status || 'upcoming',
     planningStatus: input.planningStatus || 'confirmed',
+    rejectionReason: String(input.rejectionReason ?? '').trim(),
     isPublic: input.isPublic !== false,
     category: String(input.category || 'Hội thảo / Workshop'),
     organizer: String(input.organizer ?? '').trim() || 'EventFlow Enterprise',
@@ -1182,7 +1298,17 @@ export async function createOrganizerEventRequest(
   const safeBannerUrl = String(input.bannerUrl ?? '').trim();
   const safeGalleryImages = normalizeGalleryImages(input.galleryImages);
   assertEventMediaSizeSafe(safeBannerUrl, safeGalleryImages);
-  const pricing = resolveStrictEventPricing(input.ticketType, input.ticketPrice);
+  const resolvedTiers = resolveTicketTiersForSave(input.ticketTiers);
+  const pricing =
+    resolvedTiers && resolvedTiers.length > 0
+      ? normalizeEventPricing({}, resolvedTiers)
+      : resolveStrictEventPricing(input.ticketType, input.ticketPrice);
+  const computedMaxSlots =
+    resolvedTiers && resolvedTiers.length > 0
+      ? resolvedTiers.reduce((acc, t) => acc + t.maxSlots, 0)
+      : Number.isFinite(parsedMaxSlots) && parsedMaxSlots > 0
+      ? Math.round(parsedMaxSlots)
+      : 60;
 
   const eventDoc: EventItem = sanitizeForFirestore({
     id: newId,
@@ -1193,15 +1319,17 @@ export async function createOrganizerEventRequest(
     location: String(input.location ?? '').trim(),
     startTime: toSafeIsoDate(input.startTime, nowIso),
     endTime: toSafeIsoDate(input.endTime, nowIso),
-    maxSlots: Number.isFinite(parsedMaxSlots) && parsedMaxSlots > 0 ? Math.round(parsedMaxSlots) : 60,
+    maxSlots: computedMaxSlots,
     registeredCount: 0,
     checkedInCount: 0,
     ticketType: pricing.ticketType,
     ticketPrice: pricing.ticketPrice,
+    ...(resolvedTiers ? { ticketTiers: resolvedTiers } : {}),
     platformFeePercent: pricing.platformFeePercent,
     platformFeeAmount: pricing.platformFeeAmount,
     status: 'upcoming',
     planningStatus: 'pending_review',
+    rejectionReason: '',
     isPublic: false,
     category: String(input.category || 'Hội thảo / Workshop'),
     organizer: String(input.organizerName ?? '').trim() || safeClientName,
@@ -1246,7 +1374,17 @@ export async function updatePendingOrganizerEventRequest(
   const safeBannerUrl = String(input.bannerUrl ?? '').trim();
   const safeGalleryImages = normalizeGalleryImages(input.galleryImages);
   assertEventMediaSizeSafe(safeBannerUrl, safeGalleryImages);
-  const pricing = resolveStrictEventPricing(input.ticketType, input.ticketPrice);
+  const resolvedTiers = resolveTicketTiersForSave(input.ticketTiers);
+  const pricing =
+    resolvedTiers && resolvedTiers.length > 0
+      ? normalizeEventPricing({}, resolvedTiers)
+      : resolveStrictEventPricing(input.ticketType, input.ticketPrice);
+  const computedMaxSlots =
+    resolvedTiers && resolvedTiers.length > 0
+      ? resolvedTiers.reduce((acc, t) => acc + t.maxSlots, 0)
+      : Number.isFinite(parsedMaxSlots) && parsedMaxSlots > 0
+      ? Math.round(parsedMaxSlots)
+      : 60;
 
   try {
     const snap = await getDoc(eventRef);
@@ -1262,7 +1400,8 @@ export async function updatePendingOrganizerEventRequest(
     if (!ownerMatch) {
       throw new Error('Bạn không có quyền chỉnh sửa yêu cầu tổ chức này.');
     }
-    if ((current.planningStatus || 'pending_review') !== 'pending_review') {
+    const currentPlanning = current.planningStatus || 'pending_review';
+    if (currentPlanning !== 'pending_review' && currentPlanning !== 'rejected') {
       throw new Error(
         'Yêu cầu này đã được Ban quản trị tiếp nhận xử lý nên không thể chỉnh sửa.'
       );
@@ -1276,12 +1415,14 @@ export async function updatePendingOrganizerEventRequest(
       location: String(input.location ?? '').trim(),
       startTime: toSafeIsoDate(input.startTime, current.startTime || nowIso),
       endTime: toSafeIsoDate(input.endTime, current.endTime || nowIso),
-      maxSlots:
-        Number.isFinite(parsedMaxSlots) && parsedMaxSlots > 0 ? Math.round(parsedMaxSlots) : 60,
+      maxSlots: computedMaxSlots,
       ticketType: pricing.ticketType,
       ticketPrice: pricing.ticketPrice,
+      ticketTiers: resolvedTiers ?? [],
       platformFeePercent: pricing.platformFeePercent,
       platformFeeAmount: pricing.platformFeeAmount,
+      planningStatus: 'pending_review' as PlanningStatus,
+      rejectionReason: '',
       category: String(input.category || 'Hội thảo / Workshop'),
       organizer: String(input.organizerName ?? '').trim() || safeClientName,
       clientName: safeClientName,
@@ -1298,6 +1439,7 @@ export async function updatePendingOrganizerEventRequest(
         err.message.includes('không có quyền') ||
         err.message.includes('tiếp nhận xử lý') ||
         err.message.includes('Giá vé') ||
+        err.message.includes('Hạng vé') ||
         err.message.includes('dung lượng ảnh'))
     ) {
       throw err;
@@ -1402,6 +1544,25 @@ export async function updateApprovedOrganizerEvent(
     const allowedStatuses = new Set(['ongoing', 'upcoming', 'paused', 'completed']);
     const nextStatus = allowedStatuses.has(input.status) ? input.status : current.status;
 
+    let resolvedTiers: TicketTier[] | undefined;
+    let clearTiers = false;
+    if (input.ticketTiers !== undefined) {
+      if (input.ticketTiers.length > 0) {
+        resolvedTiers = resolveTicketTiersForSave(input.ticketTiers, current.ticketTiers);
+      } else {
+        clearTiers = true;
+      }
+    }
+
+    const finalMaxSlots =
+      resolvedTiers && resolvedTiers.length > 0
+        ? resolvedTiers.reduce((acc, t) => acc + t.maxSlots, 0)
+        : roundedMaxSlots;
+    const nextPricing =
+      resolvedTiers && resolvedTiers.length > 0
+        ? normalizeEventPricing({}, resolvedTiers)
+        : null;
+
     const updates = sanitizeForFirestore({
       title: safeTitle,
       description: safeDescription,
@@ -1409,7 +1570,16 @@ export async function updateApprovedOrganizerEvent(
       location: safeLocation,
       startTime: toSafeIsoDate(input.startTime, current.startTime || nowIso),
       endTime: toSafeIsoDate(input.endTime, current.endTime || nowIso),
-      maxSlots: roundedMaxSlots,
+      maxSlots: finalMaxSlots,
+      ...(resolvedTiers ? { ticketTiers: resolvedTiers } : clearTiers ? { ticketTiers: [] } : {}),
+      ...(nextPricing
+        ? {
+            ticketType: nextPricing.ticketType,
+            ticketPrice: nextPricing.ticketPrice,
+            platformFeePercent: nextPricing.platformFeePercent,
+            platformFeeAmount: nextPricing.platformFeeAmount,
+          }
+        : {}),
       status: nextStatus,
       ...(input.isPublic !== undefined ? { isPublic: Boolean(input.isPublic) } : {}),
       updatedAt: nowIso,
@@ -1423,6 +1593,7 @@ export async function updateApprovedOrganizerEvent(
         err.message.includes('không có quyền') ||
         err.message.includes('chưa được Ban quản trị') ||
         err.message.includes('Không thể giảm') ||
+        err.message.includes('Hạng vé') ||
         err.message.includes('Vui lòng') ||
         err.message.includes('Thời gian') ||
         err.message.includes('Quy mô') ||
@@ -1446,6 +1617,14 @@ export async function duplicateEvent(source: EventItem): Promise<EventItem> {
     maxSlots: source.maxSlots,
     ticketType: source.ticketType || 'free',
     ticketPrice: source.ticketPrice || 0,
+    ...(source.ticketTiers && source.ticketTiers.length > 0
+      ? {
+          ticketTiers: source.ticketTiers.map((t) => ({
+            ...t,
+            soldCount: 0,
+          })),
+        }
+      : {}),
     platformFeePercent: source.platformFeePercent,
     platformFeeAmount: source.platformFeeAmount,
     status: 'upcoming',
@@ -1480,10 +1659,35 @@ export async function updateEvent(id: string, input: Partial<EventFormInput>): P
       safeGallery ?? []
     );
   }
-  const hasPricingUpdate = input.ticketType !== undefined || input.ticketPrice !== undefined;
+
+  let resolvedTiers: TicketTier[] | undefined;
+  let clearTiers = false;
+  if (input.ticketTiers !== undefined) {
+    if (input.ticketTiers.length > 0) {
+      const existingSnap = await getDoc(doc(firestore, 'events', id));
+      const existingData = existingSnap.exists() ? (existingSnap.data() as EventItem) : undefined;
+      resolvedTiers = resolveTicketTiersForSave(input.ticketTiers, existingData?.ticketTiers);
+    } else {
+      clearTiers = true;
+    }
+  }
+
+  const hasPricingUpdate =
+    Boolean(resolvedTiers && resolvedTiers.length > 0) ||
+    input.ticketType !== undefined ||
+    input.ticketPrice !== undefined;
   const pricing = hasPricingUpdate
-    ? resolveStrictEventPricing(input.ticketType, input.ticketPrice)
+    ? resolvedTiers && resolvedTiers.length > 0
+      ? normalizeEventPricing({}, resolvedTiers)
+      : resolveStrictEventPricing(input.ticketType, input.ticketPrice)
     : null;
+
+  const computedMaxSlots =
+    resolvedTiers && resolvedTiers.length > 0
+      ? resolvedTiers.reduce((acc, t) => acc + t.maxSlots, 0)
+      : input.maxSlots !== undefined
+      ? Number(input.maxSlots) || 50
+      : undefined;
 
   const updates = sanitizeForFirestore<Record<string, unknown>>({
     ...(input.title !== undefined ? { title: input.title.trim() } : {}),
@@ -1493,7 +1697,8 @@ export async function updateEvent(id: string, input: Partial<EventFormInput>): P
     ...(input.location !== undefined ? { location: input.location.trim() } : {}),
     ...(input.startTime !== undefined ? { startTime: toSafeIsoDate(input.startTime) } : {}),
     ...(input.endTime !== undefined ? { endTime: toSafeIsoDate(input.endTime) } : {}),
-    ...(input.maxSlots !== undefined ? { maxSlots: Number(input.maxSlots) || 50 } : {}),
+    ...(computedMaxSlots !== undefined ? { maxSlots: computedMaxSlots } : {}),
+    ...(resolvedTiers ? { ticketTiers: resolvedTiers } : clearTiers ? { ticketTiers: [] } : {}),
     ...(pricing
       ? {
           ticketType: pricing.ticketType,
@@ -1504,6 +1709,7 @@ export async function updateEvent(id: string, input: Partial<EventFormInput>): P
       : {}),
     ...(input.status !== undefined ? { status: input.status } : {}),
     ...(input.planningStatus !== undefined ? { planningStatus: input.planningStatus } : {}),
+    ...(input.rejectionReason !== undefined ? { rejectionReason: input.rejectionReason.trim() } : {}),
     ...(input.isPublic !== undefined ? { isPublic: input.isPublic } : {}),
     ...(input.category !== undefined ? { category: input.category } : {}),
     ...(input.organizer !== undefined ? { organizer: input.organizer.trim() } : {}),
@@ -1643,8 +1849,45 @@ export async function createRegistration(input: RegistrationInput): Promise<Regi
         throw new Error('Sự kiện này hiện đang tạm đóng hoặc đã kết thúc đăng ký.');
       }
 
+      const rawTiers = normalizeTicketTiers(evData.ticketTiers);
+      let selectedTier: TicketTier | undefined;
+      let updatedTiers: TicketTier[] | undefined;
+
+      if (rawTiers.length > 0) {
+        selectedTier = input.ticketTierId
+          ? rawTiers.find((t) => t.id === input.ticketTierId)
+          : rawTiers.find((t) => t.soldCount < t.maxSlots && isTierWithinSaleWindow(t).active) || rawTiers[0];
+
+        if (!selectedTier) {
+          throw new Error('Hạng vé bạn chọn không tồn tại hoặc đã ngừng phát hành.');
+        }
+        const saleWindow = isTierWithinSaleWindow(selectedTier);
+        if (!saleWindow.active) {
+          throw new Error(
+            saleWindow.state === 'upcoming'
+              ? `Hạng vé "${selectedTier.name}" chưa đến thời gian mở bán.`
+              : `Hạng vé "${selectedTier.name}" đã kết thúc thời gian mở bán.`
+          );
+        }
+        const tierRemaining = Math.max(0, selectedTier.maxSlots - selectedTier.soldCount);
+        if (tierRemaining <= 0) {
+          throw new Error(`Hạng vé "${selectedTier.name}" đã hết vé.`);
+        }
+        if (safeQuantity > tierRemaining) {
+          throw new Error(
+            `Hạng vé "${selectedTier.name}" chỉ còn ${tierRemaining} vé. Vui lòng giảm số lượng.`
+          );
+        }
+        updatedTiers = rawTiers.map((t) =>
+          t.id === selectedTier?.id ? { ...t, soldCount: t.soldCount + safeQuantity } : t
+        );
+      }
+
       const currentRegistered = Number(evData.registeredCount || 0);
-      const maxSlots = Number(evData.maxSlots || 0);
+      const maxSlots =
+        rawTiers.length > 0
+          ? rawTiers.reduce((acc, t) => acc + t.maxSlots, 0)
+          : Number(evData.maxSlots || 0);
       if (currentRegistered >= maxSlots) {
         throw new Error('Rất tiếc, sự kiện đã hết chỗ trống.');
       }
@@ -1655,15 +1898,20 @@ export async function createRegistration(input: RegistrationInput): Promise<Regi
         );
       }
 
-      const pricing = normalizeEventPricing(evData);
-      const isPaid = pricing.ticketType === 'paid' && pricing.ticketPrice > 0;
+      const pricing = normalizeEventPricing(evData, rawTiers);
+      const unitPrice = selectedTier
+        ? selectedTier.price
+        : pricing.ticketType === 'paid' && pricing.ticketPrice > 0
+        ? pricing.ticketPrice
+        : 0;
+      const isPaid = unitPrice > 0;
+      const effectiveTicketType: TicketType = isPaid ? 'paid' : 'free';
       if (isPaid && !input.paymentConfirmed) {
         throw new Error(
           'Sự kiện có phí yêu cầu hoàn tất xác nhận thanh toán trước khi phát hành vé QR.'
         );
       }
 
-      const unitPrice = isPaid ? pricing.ticketPrice : 0;
       const totalAmount = unitPrice * safeQuantity;
       const paymentStatus: PaymentStatus = isPaid ? 'paid' : 'free';
       const paymentMethod = isPaid
@@ -1684,7 +1932,12 @@ export async function createRegistration(input: RegistrationInput): Promise<Regi
         note: String(input.note ?? '').trim(),
         ticketCode,
         ticketQuantity: safeQuantity,
-        ticketType: pricing.ticketType,
+        ticketType: effectiveTicketType,
+        ticketTierId: selectedTier?.id || input.ticketTierId || 'standard',
+        ticketTierName:
+          selectedTier?.name ||
+          input.ticketTierName ||
+          (isPaid ? 'Vé tiêu chuẩn' : 'Vé miễn phí'),
         unitPrice,
         totalAmount,
         paymentStatus,
@@ -1694,24 +1947,53 @@ export async function createRegistration(input: RegistrationInput): Promise<Regi
         status: 'confirmed',
         registeredAt: nowIso,
         checkedInAt: null,
+        cancelledAt: null,
       });
 
       createdRegDoc = regDoc;
-      transaction.update(eventRef, {
-        registeredCount: currentRegistered + safeQuantity,
-      });
+      transaction.update(
+        eventRef,
+        sanitizeForFirestore({
+          registeredCount: currentRegistered + safeQuantity,
+          ...(updatedTiers ? { ticketTiers: updatedTiers } : {}),
+        })
+      );
       transaction.set(doc(firestore, 'registrations', newId), regDoc);
+      transaction.set(doc(firestore, 'tickets', newId), regDoc);
     });
 
     if (!createdRegDoc) {
       throw new Error('Không thể khởi tạo dữ liệu vé đăng ký.');
     }
+
+    // Mark user's waitlist entry as converted if they registered from waitlist
+    try {
+      const waitlistSnap = await getDocs(
+        query(collection(firestore, 'waitlist'), where('userId', '==', input.userId))
+      );
+      const matching = waitlistSnap.docs.filter((d) => {
+        const w = d.data() as WaitlistEntry;
+        return w.eventId === input.eventId && (w.status === 'waiting' || w.status === 'notified');
+      });
+      await Promise.all(
+        matching.map((d) =>
+          updateDoc(doc(firestore, 'waitlist', d.id), {
+            status: 'converted',
+          })
+        )
+      );
+    } catch {
+      // Non-fatal if waitlist conversion fails
+    }
+
     return createdRegDoc;
   } catch (err) {
     if (
       err instanceof Error &&
       (err.message.includes('đã đăng ký') ||
         err.message.includes('hết chỗ') ||
+        err.message.includes('hết vé') ||
+        err.message.includes('Hạng vé') ||
         err.message.includes('Số vé còn lại') ||
         err.message.includes('tạm đóng') ||
         err.message.includes('không tồn tại') ||
@@ -1724,67 +2006,160 @@ export async function createRegistration(input: RegistrationInput): Promise<Regi
   }
 }
 
+async function promoteNextWaitlistUser(eventId: string, eventTitle: string): Promise<void> {
+  const { db: firestore } = requireFirebase();
+  try {
+    const snap = await getDocs(
+      query(collection(firestore, 'waitlist'), where('eventId', '==', eventId))
+    );
+    const waitingList = snap.docs
+      .map((d) => ({ ...(d.data() as WaitlistEntry), id: d.id }))
+      .filter((w) => w.status === 'waiting')
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+    const firstWaiting = waitingList[0];
+    if (!firstWaiting) return;
+
+    const nowIso = new Date().toISOString();
+    await updateDoc(doc(firestore, 'waitlist', firstWaiting.id), {
+      status: 'notified',
+      notifiedAt: nowIso,
+    });
+
+    const notifId = `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const notif: UserNotification = sanitizeForFirestore({
+      id: notifId,
+      userId: firstWaiting.userId,
+      eventId,
+      eventTitle: eventTitle || firstWaiting.eventTitle,
+      type: 'waitlist_spot_available',
+      title: 'Có vé trống từ danh sách chờ!',
+      message: `Sự kiện "${eventTitle || firstWaiting.eventTitle}" vừa có vé trống do người khác hủy vé. Bạn là người đầu tiên trong hàng chờ — hãy đặt vé ngay!`,
+      read: false,
+      createdAt: nowIso,
+    });
+    await setDoc(doc(firestore, 'notifications', notifId), notif);
+  } catch {
+    // Non-fatal if waitlist query/notification fails due to permissions
+  }
+}
+
 export async function updateRegistrationStatus(
   registration: RegistrationItem,
-  nextStatus: RegistrationStatus
+  nextStatus: RegistrationStatus,
+  actor?: { uid?: string; name?: string; email?: string; reason?: string }
 ): Promise<void> {
   const { db: firestore } = requireFirebase();
-  const ticketQty = Math.max(1, Number(registration.ticketQuantity ?? 1));
-  const wasActive = registration.status !== 'cancelled';
-  const willBeActive = nextStatus !== 'cancelled';
-  const regDelta = wasActive === willBeActive ? 0 : willBeActive ? ticketQty : -ticketQty;
-
-  const wasAttended = registration.status === 'attended';
-  const willBeAttended = nextStatus === 'attended';
-  const checkInDelta = wasAttended === willBeAttended ? 0 : willBeAttended ? 1 : -1;
-
-  const checkedInAt =
-    nextStatus === 'attended'
-      ? registration.checkedInAt || new Date().toISOString()
-      : nextStatus === 'cancelled'
-      ? null
-      : registration.checkedInAt ?? null;
-
-  const isPaidOrder =
-    registration.ticketType === 'paid' || Number(registration.totalAmount ?? 0) > 0;
-  const nextPaymentStatus: PaymentStatus | undefined = isPaidOrder
-    ? nextStatus === 'cancelled'
-      ? 'refunded'
-      : 'paid'
-    : registration.paymentStatus;
+  const nowIso = new Date().toISOString();
+  let transitionedToCancelled = false;
 
   try {
     await runTransaction(firestore, async (transaction) => {
       const regRef = doc(firestore, 'registrations', registration.id);
+      const ticketRef = doc(firestore, 'tickets', registration.id);
       const eventRef = doc(firestore, 'events', registration.eventId);
 
-      const eventUpdates: Record<string, number> = {};
+      const regSnap = await transaction.get(regRef);
+      const freshReg = regSnap.exists()
+        ? normalizeRegistrationDoc(regSnap.id, regSnap.data() as Record<string, unknown>)
+        : registration;
+
+      const ticketQty = Math.max(1, Number(freshReg.ticketQuantity ?? 1));
+      const wasActive = freshReg.status !== 'cancelled';
+      const willBeActive = nextStatus !== 'cancelled';
+      const regDelta = wasActive === willBeActive ? 0 : willBeActive ? ticketQty : -ticketQty;
+      transitionedToCancelled = wasActive && nextStatus === 'cancelled';
+
+      const wasCheckedIn = isRegistrationCheckedIn(freshReg.status);
+      const willBeCheckedIn = isRegistrationCheckedIn(nextStatus);
+      const checkInDelta = wasCheckedIn === willBeCheckedIn ? 0 : willBeCheckedIn ? 1 : -1;
+
+      const checkedInAt = willBeCheckedIn
+        ? freshReg.checkedInAt || nowIso
+        : nextStatus === 'cancelled'
+        ? null
+        : freshReg.checkedInAt ?? null;
+
+      const isPaidOrder =
+        freshReg.ticketType === 'paid' || Number(freshReg.totalAmount ?? 0) > 0;
+      const nextPaymentStatus: PaymentStatus | undefined = isPaidOrder
+        ? nextStatus === 'cancelled'
+          ? 'refunded'
+          : 'paid'
+        : freshReg.paymentStatus;
+
+      const eventUpdates: Record<string, unknown> = {};
       if (regDelta !== 0 || checkInDelta !== 0) {
         const eventSnap = await transaction.get(eventRef);
         if (eventSnap.exists()) {
-          const evData = eventSnap.data() as EventItem;
+          const evData = eventSnap.data() as Record<string, unknown>;
           if (regDelta !== 0) {
-            eventUpdates.registeredCount = Math.max(0, (evData.registeredCount || 0) + regDelta);
+            eventUpdates.registeredCount = Math.max(
+              0,
+              Number(evData.registeredCount || 0) + regDelta
+            );
+            const rawTiers = normalizeTicketTiers(evData.ticketTiers);
+            if (rawTiers.length > 0 && freshReg.ticketTierId) {
+              eventUpdates.ticketTiers = rawTiers.map((t) =>
+                t.id === freshReg.ticketTierId
+                  ? { ...t, soldCount: Math.max(0, t.soldCount + regDelta) }
+                  : t
+              );
+            }
           }
           if (checkInDelta !== 0) {
-            eventUpdates.checkedInCount = Math.max(0, (evData.checkedInCount || 0) + checkInDelta);
+            eventUpdates.checkedInCount = Math.max(
+              0,
+              Number(evData.checkedInCount || 0) + checkInDelta
+            );
           }
         }
       }
 
-      transaction.update(
-        regRef,
+      const regUpdates = sanitizeForFirestore({
+        status: nextStatus,
+        checkedInAt,
+        ...(nextStatus === 'cancelled'
+          ? {
+              cancelledAt: nowIso,
+              cancelledBy: actor?.uid || freshReg.userId,
+            }
+          : {
+              cancelledAt: null,
+            }),
+        ...(nextPaymentStatus ? { paymentStatus: nextPaymentStatus } : {}),
+      });
+
+      transaction.update(regRef, regUpdates);
+      transaction.set(
+        ticketRef,
         sanitizeForFirestore({
-          status: nextStatus,
-          checkedInAt,
-          ...(nextPaymentStatus ? { paymentStatus: nextPaymentStatus } : {}),
-        })
+          ...freshReg,
+          ...regUpdates,
+        }),
+        { merge: true }
       );
 
       if (Object.keys(eventUpdates).length > 0) {
         transaction.update(eventRef, sanitizeForFirestore(eventUpdates));
       }
     });
+
+    if (transitionedToCancelled) {
+      await promoteNextWaitlistUser(registration.eventId, registration.eventTitle);
+      if (actor?.uid) {
+        await createAuditLog({
+          actorUid: actor.uid,
+          actorName: actor.name || 'Quản trị viên',
+          actorEmail: actor.email || '',
+          action: 'cancel_ticket',
+          targetType: 'registration',
+          targetId: registration.id,
+          targetTitle: `${registration.ticketCode} · ${registration.guestName} (${registration.eventTitle})`,
+          reason: actor.reason || 'Hủy vé và hoàn trả số lượng vé vào sự kiện',
+        });
+      }
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `registrations/${registration.id}`);
   }
@@ -1807,14 +2182,14 @@ export async function checkInByTicketCode(
   if (found.status === 'cancelled') {
     throw new Error(`Mã ${found.ticketCode} (${found.guestName}) đã bị hủy trước đó.`);
   }
-  if (found.status === 'attended') {
+  if (isRegistrationCheckedIn(found.status, found.checkedInAt)) {
     throw new Error(`Mã ${found.ticketCode} (${found.guestName}) đã được check-in rồi.`);
   }
 
-  await updateRegistrationStatus(found, 'attended');
+  await updateRegistrationStatus(found, 'checked_in');
   return {
     ...found,
-    status: 'attended',
+    status: 'checked_in',
     checkedInAt: new Date().toISOString(),
   };
 }
@@ -1931,7 +2306,7 @@ export async function organizerCheckInByTicketCode(params: {
       };
     }
 
-    if (found.status === 'attended') {
+    if (isRegistrationCheckedIn(found.status, found.checkedInAt)) {
       return {
         outcome: 'already_checked_in',
         code: found.ticketCode,
@@ -1941,10 +2316,10 @@ export async function organizerCheckInByTicketCode(params: {
       };
     }
 
-    await updateRegistrationStatus(found, 'attended');
+    await updateRegistrationStatus(found, 'checked_in');
     const updatedReg: RegistrationItem = {
       ...found,
-      status: 'attended',
+      status: 'checked_in',
       checkedInAt: nowIso,
     };
     return {
@@ -2002,6 +2377,24 @@ export async function submitFeedback(params: {
 }): Promise<FeedbackItem> {
   const { db: firestore } = requireFirebase();
   const fbId = `fb-${params.eventId}-${params.userId}`;
+
+  // Verify the user has actually checked into the event before accepting feedback
+  const regSnap = await getDocs(
+    query(collection(firestore, 'registrations'), where('userId', '==', params.userId))
+  );
+  const hasCheckedIn = regSnap.docs.some((d) => {
+    const r = d.data() as Partial<RegistrationItem>;
+    return (
+      r.eventId === params.eventId &&
+      isRegistrationCheckedIn(r.status, r.checkedInAt)
+    );
+  });
+  if (!hasCheckedIn) {
+    throw new Error(
+      'Chỉ tài khoản đã check-in tham gia sự kiện thành công mới có thể gửi đánh giá.'
+    );
+  }
+
   const feedback: FeedbackItem = sanitizeForFirestore({
     id: fbId,
     eventId: params.eventId,
@@ -2121,6 +2514,229 @@ export async function updateContactInquiryStatus(
     );
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `contact_inquiries/${id}`);
+  }
+}
+
+// =========================================================================
+// WAITLIST, NOTIFICATIONS & AUDIT LOGS
+// =========================================================================
+
+export function subscribeUserWaitlist(
+  userId: string,
+  callback: (entries: WaitlistEntry[]) => void
+): () => void {
+  const { db: firestore } = requireFirebase();
+  const q = query(collection(firestore, 'waitlist'), where('userId', '==', userId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => ({ ...(d.data() as WaitlistEntry), id: d.id }))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      callback(list);
+    },
+    () => callback([])
+  );
+}
+
+export async function joinEventWaitlist(params: {
+  event: EventItem;
+  user: AppUser;
+  ticketTierId?: string;
+  ticketTierName?: string;
+}): Promise<WaitlistEntry> {
+  const { db: firestore } = requireFirebase();
+  const { event, user, ticketTierId, ticketTierName } = params;
+
+  const existingSnap = await getDocs(
+    query(collection(firestore, 'waitlist'), where('userId', '==', user.uid))
+  );
+  const activeExisting = existingSnap.docs.find((d) => {
+    const w = d.data() as WaitlistEntry;
+    return w.eventId === event.id && (w.status === 'waiting' || w.status === 'notified');
+  });
+  if (activeExisting) {
+    throw new Error('Bạn đã có tên trong danh sách chờ của sự kiện này rồi.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const entryId = `wl-${Date.now()}-${user.uid.slice(0, 6)}`;
+  const entry: WaitlistEntry = sanitizeForFirestore({
+    id: entryId,
+    eventId: event.id,
+    eventTitle: event.title,
+    userId: user.uid,
+    userName: user.fullName,
+    userEmail: user.email,
+    userPhone: user.phone || '',
+    ...(ticketTierId ? { ticketTierId } : {}),
+    ...(ticketTierName ? { ticketTierName } : {}),
+    status: 'waiting',
+    createdAt: nowIso,
+    notifiedAt: null,
+  });
+
+  try {
+    await setDoc(doc(firestore, 'waitlist', entryId), entry);
+    return entry;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `waitlist/${entryId}`);
+    throw err;
+  }
+}
+
+export async function leaveEventWaitlist(waitlistId: string): Promise<void> {
+  const { db: firestore } = requireFirebase();
+  try {
+    await updateDoc(doc(firestore, 'waitlist', waitlistId), {
+      status: 'cancelled',
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `waitlist/${waitlistId}`);
+    throw err;
+  }
+}
+
+export function subscribeUserNotifications(
+  userId: string,
+  callback: (items: UserNotification[]) => void
+): () => void {
+  const { db: firestore } = requireFirebase();
+  const q = query(collection(firestore, 'notifications'), where('userId', '==', userId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => ({ ...(d.data() as UserNotification), id: d.id }))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      callback(list);
+    },
+    () => callback([])
+  );
+}
+
+export async function markNotificationRead(notificationId: string): Promise<void> {
+  const { db: firestore } = requireFirebase();
+  try {
+    await updateDoc(doc(firestore, 'notifications', notificationId), { read: true });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function markAllNotificationsRead(notifications: UserNotification[]): Promise<void> {
+  const unread = notifications.filter((n) => !n.read);
+  await Promise.all(unread.map((n) => markNotificationRead(n.id)));
+}
+
+export async function createAuditLog(
+  input: Omit<AuditLogItem, 'id' | 'createdAt'>
+): Promise<void> {
+  const { db: firestore } = requireFirebase();
+  const nowIso = new Date().toISOString();
+  const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const docData: AuditLogItem = sanitizeForFirestore({
+    id: logId,
+    ...input,
+    createdAt: nowIso,
+  });
+  try {
+    await setDoc(doc(firestore, 'audit_logs', logId), docData);
+  } catch {
+    // Do not block primary admin mutation if audit_logs rule isn't deployed yet
+  }
+}
+
+export function subscribeAuditLogs(
+  callback: (logs: AuditLogItem[]) => void,
+  onPermissionError?: (msg: string) => void
+): () => void {
+  const { db: firestore } = requireFirebase();
+  const q = query(collection(firestore, 'audit_logs'), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => ({ ...(d.data() as AuditLogItem), id: d.id }));
+      callback(list);
+    },
+    (err) => {
+      onPermissionError?.(
+        err instanceof Error ? err.message : 'Không đủ quyền đọc nhật ký audit_logs.'
+      );
+      callback([]);
+    }
+  );
+}
+
+export async function moderateEventPlanningStatus(params: {
+  event: EventItem;
+  nextPlanningStatus: PlanningStatus;
+  rejectionReason?: string;
+  adminResponseNote?: string;
+  actor: Pick<AppUser, 'uid' | 'fullName' | 'email'>;
+}): Promise<void> {
+  const { event, nextPlanningStatus, rejectionReason, adminResponseNote, actor } = params;
+  const trimmedReason = String(rejectionReason ?? '').trim();
+  const trimmedNote = String(adminResponseNote ?? trimmedReason).trim();
+
+  if (nextPlanningStatus === 'rejected' && !trimmedReason) {
+    throw new Error('Vui lòng nhập lý do từ chối yêu cầu tổ chức sự kiện.');
+  }
+
+  await updateEvent(event.id, {
+    planningStatus: nextPlanningStatus,
+    ...(nextPlanningStatus === 'rejected'
+      ? { rejectionReason: trimmedReason, adminResponseNote: trimmedNote }
+      : nextPlanningStatus === 'confirmed'
+      ? { rejectionReason: '', ...(trimmedNote ? { adminResponseNote: trimmedNote } : {}) }
+      : {}),
+  });
+
+  const action: AuditLogAction =
+    nextPlanningStatus === 'rejected'
+      ? 'reject_event'
+      : nextPlanningStatus === 'confirmed'
+      ? 'approve_event'
+      : 'update_planning_status';
+
+  await createAuditLog({
+    actorUid: actor.uid,
+    actorName: actor.fullName,
+    actorEmail: actor.email,
+    action,
+    targetType: 'event',
+    targetId: event.id,
+    targetTitle: event.title,
+    ...(trimmedReason ? { reason: trimmedReason } : {}),
+    details: `Chuyển trạng thái phê duyệt sang "${nextPlanningStatus}"`,
+  });
+
+  if (event.clientUserId && (nextPlanningStatus === 'rejected' || nextPlanningStatus === 'confirmed')) {
+    try {
+      const { db: firestore } = requireFirebase();
+      const nowIso = new Date().toISOString();
+      const notifId = `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const notif: UserNotification = sanitizeForFirestore({
+        id: notifId,
+        userId: event.clientUserId,
+        eventId: event.id,
+        eventTitle: event.title,
+        type: nextPlanningStatus === 'rejected' ? 'event_rejected' : 'event_approved',
+        title:
+          nextPlanningStatus === 'rejected'
+            ? 'Yêu cầu tổ chức sự kiện bị từ chối'
+            : 'Yêu cầu tổ chức sự kiện đã được duyệt!',
+        message:
+          nextPlanningStatus === 'rejected'
+            ? `Sự kiện "${event.title}" cần điều chỉnh: ${trimmedReason}`
+            : `Sự kiện "${event.title}" đã được Ban quản trị phê duyệt và sẵn sàng vận hành.`,
+        read: false,
+        createdAt: nowIso,
+      });
+      await setDoc(doc(firestore, 'notifications', notifId), notif);
+    } catch {
+      // Non-fatal
+    }
   }
 }
 

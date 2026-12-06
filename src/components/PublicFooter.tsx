@@ -1,4 +1,5 @@
-import { CalendarDays, Mail, MapPin, Phone } from 'lucide-react';
+import { Mail, MapPin, Phone } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 import type { PublicContactInfo, PublicPage } from '../types';
 
 interface PublicFooterProps {
@@ -15,7 +16,7 @@ export function PublicFooter({
   onBookOrganization,
 }: PublicFooterProps) {
   return (
-    <footer className="bg-white/95 dark:bg-slate-950/75 dark:backdrop-blur-xl border-t border-slate-200/80 dark:border-white/10 mt-14">
+    <footer className="bg-white/95 dark:bg-slate-950/90 border-t border-slate-200/80 dark:border-white/10 mt-14">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
           {/* Brand & Platform Summary */}
@@ -23,12 +24,9 @@ export function PublicFooter({
             <button
               type="button"
               onClick={() => onNavigatePage('discover')}
-              className="inline-flex items-center gap-2.5 text-[15px] font-bold text-slate-900 dark:text-white cursor-pointer hover:opacity-85 transition-opacity"
+              className="inline-flex items-center gap-2.5 cursor-pointer hover:opacity-90 transition-opacity"
             >
-              <span className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center">
-                <CalendarDays className="w-4 h-4" />
-              </span>
-              <span>{publicContact.organizationName}</span>
+              <BrandLogo size={32} />
             </button>
             <p className="mt-3 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
               Nền tảng tham gia sự kiện, đặt dịch vụ tổ chức và check-in tập trung dành cho Người

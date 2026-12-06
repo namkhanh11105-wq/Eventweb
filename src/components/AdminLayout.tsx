@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
@@ -18,6 +19,7 @@ import {
   Filter,
   Globe,
   HelpCircle,
+  History,
   LayoutDashboard,
   Loader2,
   Lock,
@@ -59,10 +61,12 @@ import {
 } from 'recharts';
 import {
   checkInByTicketCode,
+  createAuditLog,
   createEvent,
   deleteEvent,
   duplicateEvent,
   isAdminEmail,
+  moderateEventPlanningStatus,
   updateContactInquiryStatus,
   updateEvent,
   updateEventInvitedGuests,
@@ -74,6 +78,7 @@ import {
 } from '../services/dataService';
 import { AccountMenuDropdown } from './AccountMenuDropdown';
 import type { AppTheme } from './AmbientBackground';
+import { BrandLogo } from './BrandLogo';
 import { ConfirmModal } from './ConfirmModal';
 import { EventBanner } from './EventBanner';
 import { EventGallerySection } from './EventGalleryLightbox';
@@ -102,11 +107,13 @@ import {
   formatNumberVN,
   formatShortDateVN,
   getEventCategoryMeta,
+  getEventDisplayPriceInfo,
   getUserRoleMeta,
   getUserStatusMeta,
   GUEST_RSVP_META,
   GUEST_TYPE_OPTIONS,
   isEventPaid,
+  isRegistrationCheckedIn,
   matchesEventCategoryFilter,
   normalizeEventCategory,
   normalizeUserRole,
@@ -121,9 +128,12 @@ import {
   toDatetimeLocalValue,
   USER_ROLE_OPTIONS,
 } from '../utils/formatters';
+import { playCheckInSound } from '../utils/ticketActions';
 import type {
   AppUser,
   AssignableUserRole,
+  AuditLogAction,
+  AuditLogItem,
   ContactInquiry,
   ContactInquiryStatus,
   EventCategory,
@@ -140,20 +150,23 @@ import type {
   RegistrationItem,
   RegistrationStatus,
   ServiceRequestStatus,
+  TicketTier,
   TicketType,
   UserAccountStatus,
 } from '../types';
 
-type AdminSection = 'overview' | 'events' | 'registrations' | 'users' | 'contact';
+type AdminSection = 'overview' | 'events' | 'registrations' | 'users' | 'auditLogs' | 'contact';
 type EventWorkspaceTab = 'services' | 'guests' | 'participants';
 const WS_TAB_ORDER: readonly EventWorkspaceTab[] = ['services', 'guests', 'participants'];
 
 interface AdminLayoutProps {
   currentUser: AppUser;
   events: EventItem[];
+  eventsLoading?: boolean;
   registrations: RegistrationItem[];
   users: AppUser[];
   contactInquiries?: ContactInquiry[];
+  auditLogs?: AuditLogItem[];
   publicContact: PublicContactInfo;
   permissionWarning?: string | null;
   theme?: AppTheme;
@@ -171,7 +184,44 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   events: 'Quản lý sự kiện',
   registrations: 'Người tham gia & Check-in QR',
   users: 'Tài khoản hệ thống',
+  auditLogs: 'Nhật ký hệ thống (Audit Logs)',
   contact: 'Thông tin liên hệ công khai',
+};
+
+const AUDIT_ACTION_META: Record<
+  AuditLogAction,
+  { label: string; badgeClass: string }
+> = {
+  approve_event: {
+    label: 'Duyệt sự kiện',
+    badgeClass:
+      'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-400/30',
+  },
+  reject_event: {
+    label: 'Từ chối sự kiện',
+    badgeClass:
+      'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-400/30',
+  },
+  update_planning_status: {
+    label: 'Cập nhật duyệt',
+    badgeClass:
+      'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/30',
+  },
+  cancel_ticket: {
+    label: 'Hủy vé / Hoàn chỗ',
+    badgeClass:
+      'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-400/30',
+  },
+  update_user_role: {
+    label: 'Phân quyền tài khoản',
+    badgeClass:
+      'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-400/30',
+  },
+  update_user_status: {
+    label: 'Khóa / Mở tài khoản',
+    badgeClass:
+      'bg-slate-100 text-slate-700 border-slate-200 dark:bg-white/10 dark:text-slate-200 dark:border-white/15',
+  },
 };
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -198,6 +248,7 @@ function createEmptyForm(): EventFormInput {
     maxSlots: 120,
     ticketType: 'free',
     ticketPrice: 0,
+    ticketTiers: undefined,
     platformFeePercent: 0,
     platformFeeAmount: 0,
     status: 'ongoing',
@@ -225,9 +276,11 @@ function createEmptyForm(): EventFormInput {
 export function AdminLayout({
   currentUser,
   events,
+  eventsLoading = false,
   registrations,
   users,
   contactInquiries = [],
+  auditLogs = [],
   publicContact,
   permissionWarning,
   theme = 'light',
@@ -244,6 +297,22 @@ export function AdminLayout({
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isAdminTransitioningOut, setIsAdminTransitioningOut] = useState(false);
   const adminTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSidebarOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [sidebarOpen]);
 
   useEffect(() => {
     return () => {
@@ -316,6 +385,7 @@ export function AdminLayout({
   const [wsParticipantStatus, setWsParticipantStatus] = useState<'all' | RegistrationStatus>('all');
   const [wsQrInput, setWsQrInput] = useState('');
   const [wsCheckingIn, setWsCheckingIn] = useState(false);
+  const [wsQrBanner, setWsQrBanner] = useState<{ outcome: 'success' | 'error'; message: string } | null>(null);
 
   // Global Registrations & Check-in filter
   const [regEventFilter, setRegEventFilter] = useState<string>('all');
@@ -323,6 +393,11 @@ export function AdminLayout({
   const [regSearch, setRegSearch] = useState('');
   const [qrInput, setQrInput] = useState('');
   const [checkingInQr, setCheckingInQr] = useState(false);
+  const [qrBanner, setQrBanner] = useState<{ outcome: 'success' | 'error'; message: string } | null>(null);
+
+  // Audit Logs filters
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditActionFilter, setAuditActionFilter] = useState<'all' | AuditLogAction>('all');
 
   // Admin Revenue & Platform Fee filters
   const [revEventFilter, setRevEventFilter] = useState<string>('all');
@@ -401,7 +476,9 @@ export function AdminLayout({
     const pendingReviewCount = events.filter((e) => e.planningStatus === 'pending_review').length;
     const planningCount = events.filter((e) => e.planningStatus === 'planning').length;
     const activeRegistrations = registrations.filter((r) => r.status !== 'cancelled');
-    const attendedCount = registrations.filter((r) => r.status === 'attended').length;
+    const attendedCount = registrations.filter((r) =>
+      isRegistrationCheckedIn(r.status, r.checkedInAt)
+    ).length;
     const newInquiriesCount = contactInquiries.filter((i) => i.status === 'new').length;
 
     const fillRates = events
@@ -547,7 +624,7 @@ export function AdminLayout({
       if (revEventFilter !== 'all' && r.eventId !== revEventFilter) continue;
       if (revRegStatusFilter === 'active' && r.status === 'cancelled') continue;
       if (revRegStatusFilter === 'confirmed' && r.status !== 'confirmed') continue;
-      if (revRegStatusFilter === 'attended' && r.status !== 'attended') continue;
+      if (revRegStatusFilter === 'attended' && !isRegistrationCheckedIn(r.status, r.checkedInAt)) continue;
       if (revRegStatusFilter === 'cancelled' && r.status !== 'cancelled') continue;
 
       const rawQty = Number(r.ticketQuantity ?? 1);
@@ -647,13 +724,20 @@ export function AdminLayout({
     const q = regSearch.trim().toLowerCase();
     return registrations.filter((r) => {
       if (regEventFilter !== 'all' && r.eventId !== regEventFilter) return false;
-      if (regStatusFilter !== 'all' && r.status !== regStatusFilter) return false;
+      if (regStatusFilter !== 'all') {
+        if (regStatusFilter === 'attended' || regStatusFilter === 'checked_in') {
+          if (!isRegistrationCheckedIn(r.status, r.checkedInAt)) return false;
+        } else if (r.status !== regStatusFilter) {
+          return false;
+        }
+      }
       if (!q) return true;
       return (
         r.guestName.toLowerCase().includes(q) ||
         r.guestEmail.toLowerCase().includes(q) ||
         r.ticketCode.toLowerCase().includes(q) ||
-        r.eventTitle.toLowerCase().includes(q)
+        r.eventTitle.toLowerCase().includes(q) ||
+        (r.ticketTierName || '').toLowerCase().includes(q)
       );
     });
   }, [registrations, regEventFilter, regStatusFilter, regSearch]);
@@ -667,16 +751,38 @@ export function AdminLayout({
   const filteredWorkspaceRegs = useMemo(() => {
     const q = wsParticipantSearch.trim().toLowerCase();
     return workspaceEventRegs.filter((r) => {
-      if (wsParticipantStatus !== 'all' && r.status !== wsParticipantStatus) return false;
+      if (wsParticipantStatus !== 'all') {
+        if (wsParticipantStatus === 'attended' || wsParticipantStatus === 'checked_in') {
+          if (!isRegistrationCheckedIn(r.status, r.checkedInAt)) return false;
+        } else if (r.status !== wsParticipantStatus) {
+          return false;
+        }
+      }
       if (!q) return true;
       return (
         r.guestName.toLowerCase().includes(q) ||
         r.guestEmail.toLowerCase().includes(q) ||
         r.guestPhone.toLowerCase().includes(q) ||
-        r.ticketCode.toLowerCase().includes(q)
+        r.ticketCode.toLowerCase().includes(q) ||
+        (r.ticketTierName || '').toLowerCase().includes(q)
       );
     });
   }, [workspaceEventRegs, wsParticipantSearch, wsParticipantStatus]);
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    return auditLogs.filter((log) => {
+      if (auditActionFilter !== 'all' && log.action !== auditActionFilter) return false;
+      if (!q) return true;
+      return (
+        log.actorName.toLowerCase().includes(q) ||
+        log.actorEmail.toLowerCase().includes(q) ||
+        log.targetTitle.toLowerCase().includes(q) ||
+        (log.reason || '').toLowerCase().includes(q) ||
+        (log.details || '').toLowerCase().includes(q)
+      );
+    });
+  }, [auditLogs, auditActionFilter, auditSearch]);
 
   const filteredWorkspaceGuests = useMemo(() => {
     if (!workspaceEvent) return [];
@@ -786,6 +892,10 @@ export function AdminLayout({
       maxSlots: ev.maxSlots,
       ticketType: isEventPaid(ev) ? 'paid' : 'free',
       ticketPrice: isEventPaid(ev) ? Math.round(Number(ev.ticketPrice || 0)) : 0,
+      ticketTiers:
+        ev.ticketTiers && ev.ticketTiers.length > 0
+          ? ev.ticketTiers.map((t) => ({ ...t }))
+          : undefined,
       platformFeePercent: ev.platformFeePercent ?? 0,
       platformFeeAmount: ev.platformFeeAmount ?? 0,
       status: ev.status,
@@ -820,9 +930,32 @@ export function AdminLayout({
       return;
     }
 
+    const tiersToSave: TicketTier[] | undefined =
+      formState.ticketTiers && formState.ticketTiers.length > 0
+        ? formState.ticketTiers
+        : undefined;
+    if (tiersToSave) {
+      for (let i = 0; i < tiersToSave.length; i += 1) {
+        const tier = tiersToSave[i];
+        if (!tier.name.trim()) {
+          onNotify(`Vui lòng nhập tên cho hạng vé #${i + 1}.`, 'error');
+          return;
+        }
+        const p = Math.round(Number(tier.price || 0));
+        if (p < 0 || (p > 0 && p < 1000)) {
+          onNotify(`Hạng vé "${tier.name}": giá phải là 0đ hoặc tối thiểu 1.000đ.`, 'error');
+          return;
+        }
+        if (!Number.isFinite(Number(tier.maxSlots)) || Number(tier.maxSlots) < 1) {
+          onNotify(`Hạng vé "${tier.name}": số lượng vé phải lớn hơn 0.`, 'error');
+          return;
+        }
+      }
+    }
+
     const ticketType: TicketType = formState.ticketType === 'paid' ? 'paid' : 'free';
     const rawPrice = Number(formState.ticketPrice || 0);
-    if (ticketType === 'paid' && (!Number.isFinite(rawPrice) || rawPrice < 1000)) {
+    if (!tiersToSave && ticketType === 'paid' && (!Number.isFinite(rawPrice) || rawPrice < 1000)) {
       onNotify('Vui lòng nhập giá vé tối thiểu 1.000đ cho sự kiện có phí.', 'error');
       return;
     }
@@ -837,6 +970,7 @@ export function AdminLayout({
       ...formState,
       ticketType,
       ticketPrice: ticketType === 'paid' ? pricing.ticketPrice : 0,
+      ticketTiers: tiersToSave ?? [],
       platformFeePercent: pricing.feePercent,
       platformFeeAmount: pricing.feeAmountPerTicket,
       category: resolvedCategory,
@@ -892,16 +1026,19 @@ export function AdminLayout({
 
   async function handlePlanningStatusChange(id: string, nextPlanning: PlanningStatus) {
     if (updatingPlanningEventId) return;
+    const target = events.find((ev) => ev.id === id) || null;
+    if (!target) return;
     if (nextPlanning === 'rejected') {
-      const target = events.find((ev) => ev.id === id) || null;
-      if (target) {
-        setRejectConfirmEvent(target);
-        return;
-      }
+      setRejectConfirmEvent(target);
+      return;
     }
     setUpdatingPlanningEventId(id);
     try {
-      await updateEvent(id, { planningStatus: nextPlanning });
+      await moderateEventPlanningStatus({
+        event: target,
+        nextPlanningStatus: nextPlanning,
+        actor: currentUser,
+      });
       onNotify(`Đã cập nhật tiến độ duyệt sang "${PLANNING_STATUS_META[nextPlanning].label}".`);
     } catch (err) {
       onNotify(
@@ -915,17 +1052,24 @@ export function AdminLayout({
 
   async function handleConfirmRejectPlanning(noteValue?: string) {
     if (!rejectConfirmEvent || updatingPlanningEventId) return;
+    const trimmedNote = (noteValue ?? '').trim();
+    if (!trimmedNote) {
+      onNotify('Vui lòng nhập lý do từ chối yêu cầu tổ chức sự kiện.', 'error');
+      return;
+    }
     setUpdatingPlanningEventId(rejectConfirmEvent.id);
     try {
-      const trimmedNote = (noteValue ?? '').trim();
-      await updateEvent(rejectConfirmEvent.id, {
-        planningStatus: 'rejected',
-        ...(trimmedNote ? { adminResponseNote: trimmedNote } : {}),
+      await moderateEventPlanningStatus({
+        event: rejectConfirmEvent,
+        nextPlanningStatus: 'rejected',
+        rejectionReason: trimmedNote,
+        adminResponseNote: trimmedNote,
+        actor: currentUser,
       });
-      if (trimmedNote && workspaceEventId === rejectConfirmEvent.id) {
+      if (workspaceEventId === rejectConfirmEvent.id) {
         setEventResponseDraft(trimmedNote);
       }
-      onNotify(`Đã chuyển yêu cầu "${rejectConfirmEvent.title}" sang trạng thái Từ chối.`);
+      onNotify(`Đã từ chối yêu cầu "${rejectConfirmEvent.title}" và ghi nhận vào nhật ký hệ thống.`);
       setRejectConfirmEvent(null);
     } catch (err) {
       onNotify(
@@ -1162,12 +1306,26 @@ export function AdminLayout({
     if (pendingRegIds[reg.id]) return;
     setPendingRegIds((prev) => ({ ...prev, [reg.id]: true }));
     try {
-      await updateRegistrationStatus(reg, nextStatus);
-      onNotify(
-        nextStatus === 'attended'
-          ? `Check-in thành công cho ${reg.guestName} (${reg.ticketCode}).`
-          : `Đã cập nhật trạng thái mã ${reg.ticketCode} sang "${REGISTRATION_STATUS_META[nextStatus].label}".`
+      await updateRegistrationStatus(
+        reg,
+        nextStatus,
+        nextStatus === 'cancelled'
+          ? {
+              uid: currentUser.uid,
+              name: currentUser.fullName,
+              email: currentUser.email,
+              reason: `Quản trị viên ${currentUser.fullName} hủy vé từ cổng điều hành`,
+            }
+          : undefined
       );
+      if (isRegistrationCheckedIn(nextStatus)) {
+        playCheckInSound('success');
+        onNotify(`Check-in thành công cho ${reg.guestName} (${reg.ticketCode}).`);
+      } else {
+        onNotify(
+          `Đã cập nhật trạng thái mã ${reg.ticketCode} sang "${REGISTRATION_STATUS_META[nextStatus].label}".`
+        );
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Không thể cập nhật trạng thái.', 'error');
     } finally {
@@ -1195,9 +1353,15 @@ export function AdminLayout({
       }
       const checked = await checkInByTicketCode(parsedCode, workspaceEventRegs);
       setWsQrInput('');
-      onNotify(`Check-in thành công tại sự kiện: ${checked.guestName} (${checked.ticketCode}).`);
+      playCheckInSound('success');
+      const successMsg = `Check-in thành công tại sự kiện: ${checked.guestName} (${checked.ticketCode}).`;
+      setWsQrBanner({ outcome: 'success', message: successMsg });
+      onNotify(successMsg);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Check-in thất bại.', 'error');
+      playCheckInSound('error');
+      const errMsg = err instanceof Error ? err.message : 'Check-in thất bại.';
+      setWsQrBanner({ outcome: 'error', message: errMsg });
+      onNotify(errMsg, 'error');
     } finally {
       setWsCheckingIn(false);
     }
@@ -1219,11 +1383,15 @@ export function AdminLayout({
       }
       const checked = await checkInByTicketCode(parsedCode, registrations);
       setQrInput('');
-      onNotify(
-        `Check-in QR thành công: ${checked.guestName} · Mã ${checked.ticketCode} (${checked.eventTitle}).`
-      );
+      playCheckInSound('success');
+      const successMsg = `Check-in QR thành công: ${checked.guestName} · Mã ${checked.ticketCode} (${checked.eventTitle}).`;
+      setQrBanner({ outcome: 'success', message: successMsg });
+      onNotify(successMsg);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Check-in thất bại.', 'error');
+      playCheckInSound('error');
+      const errMsg = err instanceof Error ? err.message : 'Check-in thất bại.';
+      setQrBanner({ outcome: 'error', message: errMsg });
+      onNotify(errMsg, 'error');
     } finally {
       setCheckingInQr(false);
     }
@@ -1278,6 +1446,16 @@ export function AdminLayout({
         role: nextRole,
         actorUid: currentUser.uid,
       });
+      await createAuditLog({
+        actorUid: currentUser.uid,
+        actorName: currentUser.fullName,
+        actorEmail: currentUser.email,
+        action: 'update_user_role',
+        targetType: 'user',
+        targetId: user.uid,
+        targetTitle: `${user.fullName} (${user.email})`,
+        details: `Đổi vai trò sang "${getUserRoleMeta(nextRole).label}"`,
+      });
       onNotify(
         `Đã cập nhật vai trò của ${user.fullName} thành "${getUserRoleMeta(nextRole).label}".`
       );
@@ -1319,6 +1497,17 @@ export function AdminLayout({
         reason: nextStatus === 'locked' ? noteValue : undefined,
         actorUid: currentUser.uid,
       });
+      await createAuditLog({
+        actorUid: currentUser.uid,
+        actorName: currentUser.fullName,
+        actorEmail: currentUser.email,
+        action: 'update_user_status',
+        targetType: 'user',
+        targetId: user.uid,
+        targetTitle: `${user.fullName} (${user.email})`,
+        ...(nextStatus === 'locked' && noteValue?.trim() ? { reason: noteValue.trim() } : {}),
+        details: nextStatus === 'locked' ? 'Khóa tài khoản người dùng' : 'Mở khóa tài khoản người dùng',
+      });
       onNotify(
         nextStatus === 'locked'
           ? `Đã khóa tài khoản ${user.fullName} (${user.email}).`
@@ -1356,6 +1545,7 @@ export function AdminLayout({
     },
     { key: 'registrations', label: 'Người tham gia & QR', icon: UserCheck },
     { key: 'users', label: 'Tài khoản hệ thống', icon: Users },
+    { key: 'auditLogs', label: 'Nhật ký hệ thống', icon: History },
     {
       key: 'contact',
       label: 'Liên hệ công khai',
@@ -1389,34 +1579,57 @@ export function AdminLayout({
     <div className="min-h-screen bg-slate-50 dark:bg-transparent flex">
       <div
         aria-hidden="true"
-        className={`fixed inset-0 z-40 bg-slate-900/45 dark:bg-slate-950/70 backdrop-blur-sm lg:hidden transition-opacity duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+        className={`fixed inset-0 z-40 h-dvh bg-slate-950/60 backdrop-blur-xs lg:hidden transition-opacity duration-200 ease-out motion-reduce:transition-none ${
           sidebarOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
         onClick={() => setSidebarOpen(false)}
       />
 
-      {/* Sidebar */}
+      {/* Sidebar (Fixed 3-part h-dvh drawer on mobile; static full-height rail on lg+) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white dark:bg-slate-950/90 dark:backdrop-blur-2xl border-r border-slate-200 dark:border-white/10 flex flex-col justify-between transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 h-dvh w-72 lg:w-64 bg-white dark:bg-slate-950/95 border-r border-slate-200 dark:border-white/10 flex flex-col overflow-hidden transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:static lg:h-auto lg:min-h-screen lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div>
-          <div className="h-16 px-6 border-b border-slate-200 dark:border-white/10 flex items-center justify-between">
-            <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
-              EventFlow Admin
-            </span>
+        {/* 1. Header (Fixed Top: Brand + Close X + Compact Admin Card) */}
+        <div className="shrink-0 border-b border-slate-200 dark:border-white/10">
+          <div className="h-14 lg:h-16 px-4 flex items-center justify-between">
+            <BrandLogo size={30} suffix="Admin" textClassName="text-[16px]" />
             <button
               type="button"
               aria-label="Đóng thanh bên"
               onClick={() => setSidebarOpen(false)}
-              className="lg:hidden p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+              className="lg:hidden min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <X className="w-5 h-5" />
             </button>
           </div>
 
-          <nav className="p-4">
+          <div className="px-3.5 pb-3">
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false);
+                onOpenProfileSettings();
+              }}
+              className="w-full text-left px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200/70 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer flex items-center justify-between gap-2"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  {currentUser.fullName}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {currentUser.email}
+                </div>
+              </div>
+              <Settings className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </button>
+          </div>
+        </div>
+
+        {/* 2. Body (Scrollable Navigation & Tools) */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3">
+          <nav>
             <div ref={sidebarNavRef} className="relative space-y-1">
               <span
                 aria-hidden="true"
@@ -1470,64 +1683,57 @@ export function AdminLayout({
               })}
             </div>
           </nav>
+
+          <div className="pt-2.5 border-t border-slate-100 dark:border-white/10 space-y-1.5">
+            {onToggleTheme && onToggleAmbient && (
+              <div className="sm:hidden pb-1">
+                <ThemeControls
+                  theme={theme}
+                  ambientEnabled={ambientEnabled}
+                  onToggleTheme={onToggleTheme}
+                  onToggleAmbient={onToggleAmbient}
+                  variant="drawer"
+                />
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false);
+                onOpenProfileSettings();
+              }}
+              className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Settings className="w-3.5 h-3.5 shrink-0" />
+              <span>Cài đặt tài khoản</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false);
+                onSwitchToUser();
+              }}
+              className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              <span>Xem trang giới thiệu công khai</span>
+            </button>
+          </div>
         </div>
 
-        <div className="p-4 border-t border-slate-200 dark:border-white/10 space-y-2">
-          {onToggleTheme && onToggleAmbient && (
-            <div className="sm:hidden pb-1">
-              <ThemeControls
-                theme={theme}
-                ambientEnabled={ambientEnabled}
-                onToggleTheme={onToggleTheme}
-                onToggleAmbient={onToggleAmbient}
-                variant="drawer"
-              />
-            </div>
-          )}
-
+        {/* 3. Pinned Bottom Footer (Logout Always Visible Without Scrolling) */}
+        <div className="mt-auto border-t border-slate-200 dark:border-white/10 shrink-0 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] bg-slate-50/90 dark:bg-slate-900/90">
           <button
             type="button"
             onClick={() => {
               setSidebarOpen(false);
-              onOpenProfileSettings();
+              onLogout();
             }}
-            className="w-full text-left px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900/80 border border-transparent dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-[0.98] shadow-sm shadow-rose-500/20 rounded-xl transition-all cursor-pointer whitespace-nowrap"
           >
-            <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-              {currentUser.fullName}
-            </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              {currentUser.email}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSidebarOpen(false);
-              onOpenProfileSettings();
-            }}
-            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Settings className="w-3.5 h-3.5 shrink-0" />
-            <span>Cài đặt tài khoản</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onSwitchToUser}
-            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-            <span>Xem trang giới thiệu công khai</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onLogout}
-            className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-rose-500/15 hover:text-rose-700 dark:hover:text-rose-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <LogOut className="w-4 h-4 shrink-0" />
             <span>Đăng xuất</span>
           </button>
         </div>
@@ -1636,7 +1842,7 @@ export function AdminLayout({
             <div className="space-y-6">
               {/* Alert banner if pending event organization requests exist */}
               {stats.pendingReviewCount > 0 && (
-                <div className="rounded-xl border border-indigo-200 dark:border-indigo-400/30 bg-indigo-50/70 dark:bg-indigo-500/15 dark:backdrop-blur-md p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="rounded-xl border border-indigo-200 dark:border-indigo-400/30 bg-indigo-50/70 dark:bg-indigo-500/15 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-3">
                     <ClipboardList className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
                     <div>
@@ -1678,7 +1884,7 @@ export function AdminLayout({
                         setWorkspaceEventId(null);
                       })
                     }
-                    className="ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-5 hover:border-indigo-300 dark:hover:border-indigo-400/50 cursor-pointer flex flex-col justify-between"
+                    className="ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl p-5 hover:border-indigo-300 dark:hover:border-indigo-400/50 cursor-pointer flex flex-col justify-between"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -1709,7 +1915,7 @@ export function AdminLayout({
                         setWorkspaceEventId(null);
                       })
                     }
-                    className={`ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border rounded-xl p-5 cursor-pointer flex flex-col justify-between ${
+                    className={`ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/90 border rounded-xl p-5 cursor-pointer flex flex-col justify-between ${
                       stats.pendingReviewCount > 0
                         ? 'border-amber-200 dark:border-amber-400/35 hover:border-amber-400 dark:hover:border-amber-400/70'
                         : 'border-slate-200 dark:border-white/15 hover:border-indigo-300 dark:hover:border-indigo-400/50'
@@ -1754,7 +1960,7 @@ export function AdminLayout({
                         setSection('registrations');
                       })
                     }
-                    className="ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-5 hover:border-emerald-300 dark:hover:border-emerald-400/50 cursor-pointer flex flex-col justify-between"
+                    className="ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl p-5 hover:border-emerald-300 dark:hover:border-emerald-400/50 cursor-pointer flex flex-col justify-between"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -1788,7 +1994,7 @@ export function AdminLayout({
                           ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                       }, 220);
                     }}
-                    className={`ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border rounded-xl p-5 cursor-pointer flex flex-col justify-between ${
+                    className={`ef-spotlight-card group w-full h-full text-left bg-white dark:bg-slate-900/90 border rounded-xl p-5 cursor-pointer flex flex-col justify-between ${
                       stats.newInquiriesCount > 0
                         ? 'border-rose-200 dark:border-rose-400/35 hover:border-rose-400 dark:hover:border-rose-400/70'
                         : 'border-slate-200 dark:border-white/15 hover:border-indigo-300 dark:hover:border-indigo-400/50'
@@ -1826,7 +2032,7 @@ export function AdminLayout({
               </div>
 
               {/* Admin Ticket Revenue & Platform Fee Statistics Section */}
-              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-5 sm:p-6 space-y-5">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl p-5 sm:p-6 space-y-5">
                 <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
                   <div>
                     <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2192,7 +2398,7 @@ export function AdminLayout({
               </div>
 
               {events.length === 0 ? (
-                <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-8 sm:p-10 text-center">
+                <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl p-8 sm:p-10 text-center">
                   <Calendar className="w-10 h-10 text-indigo-300 dark:text-indigo-400/70 mx-auto" />
                   <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-white">
                     Chưa có sự kiện nào trên hệ thống
@@ -2212,7 +2418,7 @@ export function AdminLayout({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                  <div className="lg:col-span-7 bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4 sm:p-6">
+                  <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl p-4 sm:p-6">
                     <div className="mb-4">
                       <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                         Lượt tham gia theo từng sự kiện
@@ -2277,7 +2483,7 @@ export function AdminLayout({
                     </div>
                   </div>
 
-                  <div className="lg:col-span-5 bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4 sm:p-6 flex flex-col justify-between">
+                  <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl p-4 sm:p-6 flex flex-col justify-between">
                     <div className="mb-2">
                       <h2 className="text-sm font-bold text-slate-900 dark:text-white">
                         Phân bổ người tham gia theo Danh mục
@@ -2345,7 +2551,7 @@ export function AdminLayout({
 
           {/* SECTION 2: EVENTS LIST OR PER-EVENT 3-TAB WORKSPACE */}
           {section === 'events' && !workspaceEvent && (
-            <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl overflow-hidden">
+            <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl overflow-hidden">
               <div className="p-4 border-b border-slate-200 dark:border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 flex-1">
                   <div className="relative w-full sm:w-64">
@@ -2393,7 +2599,28 @@ export function AdminLayout({
                 </span>
               </div>
 
-              {filteredEvents.length === 0 ? (
+              {eventsLoading && events.length === 0 ? (
+                <div className="p-4 sm:p-6 space-y-3" aria-busy="true" aria-label="Đang tải danh sách sự kiện">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <div
+                      key={idx}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-slate-950/60"
+                    >
+                      <div className="flex items-center gap-3 flex-1">
+                        <div className="w-16 h-12 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse shrink-0" />
+                        <div className="space-y-2 flex-1 max-w-md">
+                          <div className="h-4 w-3/4 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                          <div className="h-3 w-1/2 rounded bg-slate-100 dark:bg-slate-800/70 animate-pulse" />
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="h-7 w-24 rounded-md bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                        <div className="h-8 w-28 rounded-md bg-slate-100 dark:bg-slate-800/70 animate-pulse" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : filteredEvents.length === 0 ? (
                 <div className="p-8 sm:p-10 text-center text-sm text-slate-500 dark:text-slate-400">
                   Chưa có sự kiện phù hợp trên hệ thống. Hãy bấm &ldquo;Tạo sự kiện&rdquo; để thêm
                   mới.
@@ -2472,17 +2699,20 @@ export function AdminLayout({
                               </span>
                             </div>
                             <div className="flex items-center gap-2">
-                              <span
-                                className={`px-2 py-0.5 text-[11px] font-bold rounded border tabular-nums ${
-                                  isEventPaid(ev)
-                                    ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
-                                    : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
-                                }`}
-                              >
-                                {isEventPaid(ev)
-                                  ? `${formatCurrencyVND(ev.ticketPrice, 'paid')}`
-                                  : 'Miễn phí'}
-                              </span>
+                              {(() => {
+                                const priceInfo = getEventDisplayPriceInfo(ev);
+                                return (
+                                  <span
+                                    className={`px-2 py-0.5 text-[11px] font-bold rounded border tabular-nums ${
+                                      !priceInfo.isFree
+                                        ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
+                                        : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
+                                    }`}
+                                  >
+                                    {priceInfo.label}
+                                  </span>
+                                );
+                              })()}
                               <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
                                 {ev.registeredCount}/{ev.maxSlots} ĐK
                               </span>
@@ -2661,19 +2891,26 @@ export function AdminLayout({
                               <div className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
                                 {ev.registeredCount}/{ev.maxSlots}
                               </div>
-                              <div
-                                className={`text-[11px] font-semibold mt-0.5 ${
-                                  isEventPaid(ev)
-                                    ? 'text-indigo-700 dark:text-indigo-300'
-                                    : 'text-emerald-700 dark:text-emerald-300'
-                                }`}
-                              >
-                                {isEventPaid(ev)
-                                  ? `${formatCurrencyVND(ev.ticketPrice, 'paid')} (Phí ${
-                                      ev.platformFeePercent ?? PLATFORM_SERVICE_FEE_PERCENT
-                                    }%)`
-                                  : 'Miễn phí'}
-                              </div>
+                              {(() => {
+                                const priceInfo = getEventDisplayPriceInfo(ev);
+                                const hasTiers = Boolean(ev.ticketTiers && ev.ticketTiers.length > 0);
+                                return (
+                                  <div
+                                    className={`text-[11px] font-semibold mt-0.5 ${
+                                      !priceInfo.isFree
+                                        ? 'text-indigo-700 dark:text-indigo-300'
+                                        : 'text-emerald-700 dark:text-emerald-300'
+                                    }`}
+                                  >
+                                    {priceInfo.label}
+                                    {hasTiers
+                                      ? ` (${ev.ticketTiers!.length} hạng)`
+                                      : !priceInfo.isFree
+                                      ? ` (Phí ${ev.platformFeePercent ?? PLATFORM_SERVICE_FEE_PERCENT}%)`
+                                      : ''}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="py-3 px-4 whitespace-nowrap">
                               <select
@@ -2801,7 +3038,7 @@ export function AdminLayout({
               </div>
 
               {/* Event Summary Header Card */}
-              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5 flex flex-col lg:flex-row gap-5 justify-between">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5 flex flex-col lg:flex-row gap-5 justify-between">
                 <div className="flex flex-col sm:flex-row gap-4 min-w-0">
                   <EventBanner
                     src={workspaceEvent.bannerUrl}
@@ -2896,7 +3133,7 @@ export function AdminLayout({
               </div>
 
               {workspaceEvent.galleryImages && workspaceEvent.galleryImages.length > 0 && (
-                <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-5">
+                <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-5">
                   <EventGallerySection
                     galleryImages={workspaceEvent.galleryImages}
                     eventTitle={workspaceEvent.title}
@@ -2905,7 +3142,7 @@ export function AdminLayout({
               )}
 
               {/* 3 Isolated Event-Scoped Tabs with Gliding Underline Indicator */}
-              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl overflow-hidden">
                 <div className="border-b border-slate-200 dark:border-white/10 px-4 sm:px-5 overflow-x-auto bg-slate-50/50 dark:bg-slate-950/50">
                   <div
                     ref={wsTabNavRef}
@@ -3472,35 +3709,64 @@ export function AdminLayout({
                 {/* TAB 3: PARTICIPANTS REGISTERED FOR THIS SPECIFIC EVENT */}
                 {workspaceTab === 'participants' && (
                   <div className="p-5 sm:p-6 space-y-5">
-                    <div className="p-4 rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-400/25 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                      <div className="flex items-start gap-3">
-                        <QrCode className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-                        <div>
-                          <div className="text-xs font-bold text-slate-900 dark:text-white">
-                            Check-in nhanh mã QR cho sự kiện này
-                          </div>
-                          <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                            Chỉ đối chiếu với danh sách người đã đăng ký của{' '}
-                            <strong className="dark:text-white">{workspaceEvent.title}</strong>.
+                    <div className="p-4 rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-400/25 space-y-3">
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <QrCode className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                          <div>
+                            <div className="text-xs font-bold text-slate-900 dark:text-white">
+                              Check-in nhanh mã QR cho sự kiện này
+                            </div>
+                            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                              Chỉ đối chiếu với danh sách người đã đăng ký của{' '}
+                              <strong className="dark:text-white">{workspaceEvent.title}</strong>.
+                            </div>
                           </div>
                         </div>
+                        <form onSubmit={handleWorkspaceQrCheckIn} className="flex flex-col sm:flex-row gap-2 w-full lg:w-auto">
+                          <input
+                            type="text"
+                            value={wsQrInput}
+                            onChange={(e) => setWsQrInput(e.target.value)}
+                            placeholder="Nhập mã EF-XXXX-XXXX..."
+                            className="min-h-[40px] flex-1 px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
+                          />
+                          <button
+                            type="submit"
+                            disabled={wsCheckingIn || !wsQrInput.trim()}
+                            className="ef-btn-tactile min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            {wsCheckingIn ? 'Đang xử lý...' : 'Check-in'}
+                          </button>
+                        </form>
                       </div>
-                      <form onSubmit={handleWorkspaceQrCheckIn} className="flex flex-col sm:flex-row gap-2 w-full lg:w-auto">
-                        <input
-                          type="text"
-                          value={wsQrInput}
-                          onChange={(e) => setWsQrInput(e.target.value)}
-                          placeholder="Nhập mã EF-XXXX-XXXX..."
-                          className="min-h-[40px] flex-1 px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
-                        />
-                        <button
-                          type="submit"
-                          disabled={wsCheckingIn || !wsQrInput.trim()}
-                          className="ef-btn-tactile min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      {wsQrBanner && (
+                        <div
+                          role="status"
+                          className={`px-3.5 py-2.5 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 ${
+                            wsQrBanner.outcome === 'success'
+                              ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-300 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-200'
+                              : 'bg-rose-50 dark:bg-rose-500/20 border-rose-300 dark:border-rose-400/40 text-rose-800 dark:text-rose-200'
+                          }`}
                         >
-                          {wsCheckingIn ? 'Đang xử lý...' : 'Check-in'}
-                        </button>
-                      </form>
+                          <span className="inline-flex items-center gap-2">
+                            {wsQrBanner.outcome === 'success' ? (
+                              <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            ) : (
+                              <AlertCircle className="w-4 h-4 shrink-0" />
+                            )}
+                            <span>{wsQrBanner.message}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setWsQrBanner(null)}
+                            className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                            aria-label="Đóng thông báo check-in"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -3574,6 +3840,11 @@ export function AdminLayout({
                                   {reg.guestEmail} · {reg.guestPhone}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5">
+                                  {reg.ticketTierName && (
+                                    <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300">
+                                      {reg.ticketTierName}
+                                    </span>
+                                  )}
                                   <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-slate-100 dark:bg-white/10 border-slate-200 dark:border-white/15 text-slate-800 dark:text-slate-200 tabular-nums">
                                     {reg.ticketQuantity || 1} vé
                                   </span>
@@ -3612,7 +3883,7 @@ export function AdminLayout({
                                     <button
                                       type="button"
                                       disabled={Boolean(pendingRegIds[reg.id])}
-                                      onClick={() => handleStatusChange(reg, 'attended')}
+                                      onClick={() => handleStatusChange(reg, 'checked_in')}
                                       className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-transparent dark:border-emerald-400/25 rounded-lg cursor-pointer disabled:opacity-60"
                                     >
                                       {pendingRegIds[reg.id] ? (
@@ -3625,7 +3896,7 @@ export function AdminLayout({
                                   )}
                                   <select
                                     disabled={Boolean(pendingRegIds[reg.id])}
-                                    value={reg.status}
+                                    value={isRegistrationCheckedIn(reg.status) ? 'checked_in' : reg.status}
                                     onChange={(e) =>
                                       handleStatusChange(
                                         reg,
@@ -3636,7 +3907,7 @@ export function AdminLayout({
                                   >
                                     <option value="pending">Chờ duyệt</option>
                                     <option value="confirmed">Đã xác nhận</option>
-                                    <option value="attended">Đã tham dự</option>
+                                    <option value="checked_in">Đã check-in</option>
                                     <option value="cancelled">Đã hủy</option>
                                   </select>
                                 </div>
@@ -3665,7 +3936,7 @@ export function AdminLayout({
                                   <td className="py-3 px-4 font-mono font-bold text-slate-800 dark:text-indigo-300 whitespace-nowrap">
                                     <div>{reg.ticketCode}</div>
                                     <div className="mt-0.5 font-sans text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                                      {reg.ticketQuantity || 1} vé
+                                      {reg.ticketQuantity || 1} vé{reg.ticketTierName ? ` · ${reg.ticketTierName}` : ''}
                                     </div>
                                   </td>
                                   <td className="py-3 px-4">
@@ -3718,7 +3989,7 @@ export function AdminLayout({
                                         <button
                                           type="button"
                                           disabled={Boolean(pendingRegIds[reg.id])}
-                                          onClick={() => handleStatusChange(reg, 'attended')}
+                                          onClick={() => handleStatusChange(reg, 'checked_in')}
                                           className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-transparent dark:border-emerald-400/25 rounded-md cursor-pointer disabled:opacity-60"
                                         >
                                           {pendingRegIds[reg.id] ? (
@@ -3731,7 +4002,7 @@ export function AdminLayout({
                                       )}
                                       <select
                                         disabled={Boolean(pendingRegIds[reg.id])}
-                                        value={reg.status}
+                                        value={isRegistrationCheckedIn(reg.status) ? 'checked_in' : reg.status}
                                         onChange={(e) =>
                                           handleStatusChange(
                                             reg,
@@ -3742,7 +4013,7 @@ export function AdminLayout({
                                       >
                                         <option value="pending">Chờ duyệt</option>
                                         <option value="confirmed">Đã xác nhận</option>
-                                        <option value="attended">Đã tham dự</option>
+                                        <option value="checked_in">Đã check-in</option>
                                         <option value="cancelled">Đã hủy</option>
                                       </select>
                                     </div>
@@ -3765,7 +4036,7 @@ export function AdminLayout({
           {/* SECTION 3: GLOBAL PARTICIPANTS & QR CHECK-IN */}
           {section === 'registrations' && (
             <div className="space-y-5">
-              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-indigo-200 dark:border-indigo-400/25 rounded-xl p-5 space-y-4">
+              <div className="bg-white dark:bg-slate-900/90 border border-indigo-200 dark:border-indigo-400/25 rounded-xl p-5 space-y-4">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="flex items-start gap-3">
                     <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
@@ -3804,9 +4075,37 @@ export function AdminLayout({
                     </button>
                   </form>
                 </div>
+
+                {qrBanner && (
+                  <div
+                    role="status"
+                    className={`px-4 py-3 rounded-xl border text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 ${
+                      qrBanner.outcome === 'success'
+                        ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-300 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-200'
+                        : 'bg-rose-50 dark:bg-rose-500/20 border-rose-300 dark:border-rose-400/40 text-rose-800 dark:text-rose-200'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {qrBanner.outcome === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{qrBanner.message}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQrBanner(null)}
+                      className="p-1 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+                      aria-label="Đóng kết quả check-in"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
               </div>
 
-              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl overflow-hidden">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl overflow-hidden">
                 <div className="p-4 border-b border-slate-200 dark:border-white/10 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
                   <div className="flex flex-col sm:flex-row flex-wrap gap-2.5">
                     <select
@@ -3905,6 +4204,11 @@ export function AdminLayout({
                               {reg.eventTitle}
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5">
+                              {reg.ticketTierName && (
+                                <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300">
+                                  {reg.ticketTierName}
+                                </span>
+                              )}
                               <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-slate-100 dark:bg-white/10 border-slate-200 dark:border-white/15 text-slate-800 dark:text-slate-200 tabular-nums">
                                 {reg.ticketQuantity || 1} vé
                               </span>
@@ -3946,7 +4250,7 @@ export function AdminLayout({
                                 <button
                                   type="button"
                                   disabled={Boolean(pendingRegIds[reg.id])}
-                                  onClick={() => handleStatusChange(reg, 'attended')}
+                                  onClick={() => handleStatusChange(reg, 'checked_in')}
                                   className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-transparent dark:border-emerald-400/25 rounded-lg cursor-pointer disabled:opacity-60"
                                 >
                                   {pendingRegIds[reg.id] ? (
@@ -3960,7 +4264,7 @@ export function AdminLayout({
                               <select
                                 aria-label={`Trạng thái mã ${reg.ticketCode}`}
                                 disabled={Boolean(pendingRegIds[reg.id])}
-                                value={reg.status}
+                                value={isRegistrationCheckedIn(reg.status) ? 'checked_in' : reg.status}
                                 onChange={(e) =>
                                   handleStatusChange(reg, e.target.value as RegistrationStatus)
                                 }
@@ -3968,7 +4272,7 @@ export function AdminLayout({
                               >
                                 <option value="pending">Chờ duyệt</option>
                                 <option value="confirmed">Đã xác nhận</option>
-                                <option value="attended">Đã tham dự</option>
+                                <option value="checked_in">Đã check-in</option>
                                 <option value="cancelled">Đã hủy</option>
                               </select>
                             </div>
@@ -4001,7 +4305,7 @@ export function AdminLayout({
                               <td className="py-3 px-4 font-mono text-xs font-bold text-slate-800 dark:text-indigo-300 whitespace-nowrap">
                                 <div>{reg.ticketCode}</div>
                                 <div className="mt-0.5 font-sans text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                                  {reg.ticketQuantity || 1} vé
+                                  {reg.ticketQuantity || 1} vé{reg.ticketTierName ? ` · ${reg.ticketTierName}` : ''}
                                 </div>
                               </td>
                               <td className="py-3 px-4">
@@ -4053,7 +4357,7 @@ export function AdminLayout({
                                     <button
                                       type="button"
                                       disabled={Boolean(pendingRegIds[reg.id])}
-                                      onClick={() => handleStatusChange(reg, 'attended')}
+                                      onClick={() => handleStatusChange(reg, 'checked_in')}
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-transparent dark:border-emerald-400/25 rounded-md cursor-pointer disabled:opacity-60"
                                     >
                                       {pendingRegIds[reg.id] ? (
@@ -4067,7 +4371,7 @@ export function AdminLayout({
                                   <select
                                     aria-label={`Trạng thái mã ${reg.ticketCode}`}
                                     disabled={Boolean(pendingRegIds[reg.id])}
-                                    value={reg.status}
+                                    value={isRegistrationCheckedIn(reg.status) ? 'checked_in' : reg.status}
                                     onChange={(e) =>
                                       handleStatusChange(reg, e.target.value as RegistrationStatus)
                                     }
@@ -4075,7 +4379,7 @@ export function AdminLayout({
                                   >
                                     <option value="pending">Chờ duyệt</option>
                                     <option value="confirmed">Đã xác nhận</option>
-                                    <option value="attended">Đã tham dự</option>
+                                    <option value="checked_in">Đã check-in</option>
                                     <option value="cancelled">Đã hủy</option>
                                   </select>
                                 </div>
@@ -4096,7 +4400,7 @@ export function AdminLayout({
           {section === 'users' && (
             <div className="space-y-4">
               {/* Filter & Search Bar */}
-              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl p-4 space-y-3.5">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl p-4 space-y-3.5">
                 <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -4197,7 +4501,7 @@ export function AdminLayout({
               </div>
 
               {/* Users List Container */}
-              <div className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-xl overflow-hidden">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl overflow-hidden">
                 <div className="p-4 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                     Danh sách người dùng
@@ -4557,10 +4861,180 @@ export function AdminLayout({
             </div>
           )}
 
+          {/* SECTION 4.5: AUDIT LOGS */}
+          {section === 'auditLogs' && (
+            <div className="space-y-4">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl p-4 space-y-3.5">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <History className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                      <span>Nhật ký thao tác Quản trị viên (Audit Logs)</span>
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Tự động ghi nhận mọi thao tác phê duyệt / từ chối sự kiện, hủy vé và phân quyền tài khoản từ Cloud Firestore.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/80 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300 tabular-nums self-start lg:self-auto">
+                    {filteredAuditLogs.length} / {auditLogs.length} bản ghi
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="search"
+                      value={auditSearch}
+                      onChange={(e) => setAuditSearch(e.target.value)}
+                      placeholder="Tìm theo người thao tác, sự kiện, mã vé, lý do..."
+                      className="w-full h-10 pl-9 pr-3 text-sm bg-slate-50/70 dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <select
+                    aria-label="Lọc theo loại hành động"
+                    value={auditActionFilter}
+                    onChange={(e) =>
+                      setAuditActionFilter(e.target.value as 'all' | AuditLogAction)
+                    }
+                    className="sm:w-56 h-10 px-3 text-xs sm:text-sm bg-slate-50/70 dark:bg-slate-950/75 border border-slate-200 dark:border-white/15 rounded-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                  >
+                    <option value="all">Tất cả hành động</option>
+                    <option value="approve_event">Duyệt sự kiện</option>
+                    <option value="reject_event">Từ chối sự kiện</option>
+                    <option value="update_planning_status">Cập nhật tiến độ</option>
+                    <option value="cancel_ticket">Hủy vé / Hoàn chỗ</option>
+                    <option value="update_user_role">Phân quyền tài khoản</option>
+                    <option value="update_user_status">Khóa / Mở tài khoản</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-xl overflow-hidden">
+                {filteredAuditLogs.length === 0 ? (
+                  <div className="p-10 text-center space-y-2">
+                    <History className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                      Chưa có bản ghi nhật ký phù hợp
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Khi Quản trị viên phê duyệt/từ chối sự kiện, hủy vé hoặc thay đổi quyền tài khoản, nhật ký sẽ hiển thị tại đây.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="md:hidden divide-y divide-slate-100 dark:divide-white/10">
+                      {filteredAuditLogs.map((log) => {
+                        const meta = AUDIT_ACTION_META[log.action] || {
+                          label: log.action,
+                          badgeClass:
+                            'bg-slate-100 text-slate-700 border-slate-200 dark:bg-white/10 dark:text-slate-200 dark:border-white/15',
+                        };
+                        return (
+                          <div key={log.id} className="p-4 space-y-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${meta.badgeClass}`}
+                              >
+                                {meta.label}
+                              </span>
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                                {formatDateTimeVN(log.createdAt)}
+                              </span>
+                            </div>
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {log.targetTitle}
+                            </div>
+                            <div className="text-slate-600 dark:text-slate-300">
+                              Thực hiện bởi: <span className="font-semibold">{log.actorName}</span>{' '}
+                              {log.actorEmail ? `(${log.actorEmail})` : ''}
+                            </div>
+                            {(log.reason || log.details) && (
+                              <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-white/10 text-slate-700 dark:text-slate-300">
+                                {log.reason ? `Lý do: ${log.reason}` : log.details}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50 dark:bg-slate-950/70 border-b border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                            <th className="py-3 px-4">Thời gian</th>
+                            <th className="py-3 px-4">Hành động</th>
+                            <th className="py-3 px-4">Quản trị viên</th>
+                            <th className="py-3 px-4">Đối tượng tác động</th>
+                            <th className="py-3 px-4">Lý do / Chi tiết</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-white/10 text-xs">
+                          {filteredAuditLogs.map((log) => {
+                            const meta = AUDIT_ACTION_META[log.action] || {
+                              label: log.action,
+                              badgeClass:
+                                'bg-slate-100 text-slate-700 border-slate-200 dark:bg-white/10 dark:text-slate-200 dark:border-white/15',
+                            };
+                            return (
+                              <tr key={log.id} className="hover:bg-slate-50/70 dark:hover:bg-white/5">
+                                <td className="py-3 px-4 text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                                  {formatDateTimeVN(log.createdAt)}
+                                </td>
+                                <td className="py-3 px-4 whitespace-nowrap">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 text-[11px] font-semibold rounded border ${meta.badgeClass}`}
+                                  >
+                                    {meta.label}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4">
+                                  <div className="font-semibold text-slate-900 dark:text-white">
+                                    {log.actorName}
+                                  </div>
+                                  {log.actorEmail && (
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                      {log.actorEmail}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3 px-4 max-w-[260px]">
+                                  <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                    {log.targetTitle}
+                                  </div>
+                                  <div className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                                    {log.targetType} · {log.targetId}
+                                  </div>
+                                </td>
+                                <td className="py-3 px-4 text-slate-600 dark:text-slate-300 max-w-xs">
+                                  {log.reason && (
+                                    <div className="font-medium text-rose-700 dark:text-rose-300">
+                                      Lý do: {log.reason}
+                                    </div>
+                                  )}
+                                  {log.details && (
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                      {log.details}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* SECTION 5: PUBLIC CONTACT SETTINGS & INQUIRIES */}
           {section === 'contact' && (
             <div className="space-y-6">
-              <div className="max-w-3xl bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-4 sm:p-8">
+              <div className="max-w-3xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 rounded-2xl p-4 sm:p-8">
                 <div className="mb-6">
                   <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                     Cấu hình thông tin liên hệ công khai
@@ -4706,7 +5180,7 @@ export function AdminLayout({
               {/* Incoming Consultation Inquiries from /lien-he */}
               <div
                 id="admin-contact-inquiries"
-                className="max-w-3xl bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200 dark:border-white/15 rounded-2xl p-4 sm:p-8 space-y-4 scroll-mt-20"
+                className="max-w-3xl bg-white dark:bg-slate-900/88 border border-slate-200 dark:border-white/15 rounded-2xl p-4 sm:p-8 space-y-4 scroll-mt-20"
               >
                 <div className="flex items-center justify-between gap-3">
                   <div>
@@ -5053,6 +5527,7 @@ export function AdminLayout({
                 ticketPrice={Number(formState.ticketPrice || 0)}
                 maxSlots={formState.maxSlots}
                 minSlots={1}
+                ticketTiers={formState.ticketTiers}
                 onChangeTicketType={(nextType) =>
                   setFormState((s) => ({ ...s, ticketType: nextType }))
                 }
@@ -5061,6 +5536,9 @@ export function AdminLayout({
                 }
                 onChangeMaxSlots={(nextSlots) =>
                   setFormState((s) => ({ ...s, maxSlots: nextSlots }))
+                }
+                onChangeTicketTiers={(nextTiers) =>
+                  setFormState((s) => ({ ...s, ticketTiers: nextTiers }))
                 }
               />
 
@@ -5359,22 +5837,23 @@ export function AdminLayout({
         onCancel={() => setDeleteConfirmEvent(null)}
       />
 
-      {/* Unified Confirm Modal: Reject Organization Request with Optional Admin Note */}
+      {/* Unified Confirm Modal: Reject Organization Request with Mandatory Admin Reason */}
       <ConfirmModal
         isOpen={Boolean(rejectConfirmEvent)}
         title="Từ chối yêu cầu tổ chức sự kiện?"
         description={
           rejectConfirmEvent
-            ? `Bạn chắc chắn muốn chuyển yêu cầu "${rejectConfirmEvent.title}" sang trạng thái Từ chối? Người dùng sẽ nhận được thông báo cập nhật ngay lập tức.`
+            ? `Vui lòng nhập lý do từ chối yêu cầu "${rejectConfirmEvent.title}". Người tổ chức sẽ thấy lý do này để chỉnh sửa và gửi duyệt lại.`
             : ''
         }
         confirmLabel="Xác nhận từ chối"
         cancelLabel="Quay lại"
         tone="warning"
         loading={Boolean(updatingPlanningEventId)}
-        noteLabel="Lý do từ chối / gợi ý điều chỉnh gửi tới người yêu cầu (tùy chọn)"
-        notePlaceholder="Ví dụ: Thời gian dự kiến trùng với lịch bảo trì hoặc chưa đủ thông tin địa điểm..."
-        defaultNote={rejectConfirmEvent?.adminResponseNote || ''}
+        noteLabel="Lý do từ chối / gợi ý điều chỉnh gửi tới người tổ chức"
+        noteRequired={true}
+        notePlaceholder="Ví dụ: Thời gian dự kiến trùng với lịch bảo trì hoặc cần bổ sung thông tin địa điểm cụ thể..."
+        defaultNote={rejectConfirmEvent?.rejectionReason || rejectConfirmEvent?.adminResponseNote || ''}
         onConfirm={(note) => {
           void handleConfirmRejectPlanning(note);
         }}

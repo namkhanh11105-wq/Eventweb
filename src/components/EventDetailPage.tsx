@@ -1,21 +1,26 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { QRCodeSVG } from 'qrcode.react';
+import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react';
 import {
   ArrowLeft,
   BadgeCheck,
+  Bell,
   Bookmark,
   Building2,
   Calendar,
+  CalendarPlus,
   Check,
   CheckCircle2,
   ChevronDown,
   Clock,
   Copy,
   CreditCard,
+  Download,
   ExternalLink,
   HelpCircle,
+  Layers,
   Loader2,
   MapPin,
+  Maximize2,
   MessageSquare,
   Minus,
   Plus,
@@ -31,12 +36,15 @@ import {
 } from 'lucide-react';
 import {
   createRegistration,
+  joinEventWaitlist,
+  leaveEventWaitlist,
   submitFeedback,
   updateRegistrationStatus,
 } from '../services/dataService';
 import { ConfirmModal } from './ConfirmModal';
 import { EventBanner } from './EventBanner';
 import { EventGallerySection } from './EventGalleryLightbox';
+import { QrZoomModal } from './QrZoomModal';
 import {
   AnimatedModal,
   AnimatedProgressBar,
@@ -54,16 +62,22 @@ import {
   formatNumberVN,
   formatShortDateVN,
   generatePaymentReference,
+  getEffectiveEventTiers,
+  getEventDisplayPriceInfo,
   isEventPaid,
+  isRegistrationCheckedIn,
+  isTierWithinSaleWindow,
   PAYMENT_STATUS_META,
   REGISTRATION_STATUS_META,
 } from '../utils/formatters';
+import { buildGoogleCalendarUrl, downloadTicketAsPng } from '../utils/ticketActions';
 import type {
   AppUser,
   EventItem,
   FeedbackItem,
   PaymentStatus,
   RegistrationItem,
+  WaitlistEntry,
 } from '../types';
 
 interface EventDetailPageProps {
@@ -71,6 +85,7 @@ interface EventDetailPageProps {
   liveRegisteredCount?: number;
   currentUser: AppUser | null;
   existingRegistration?: RegistrationItem;
+  userWaitlistEntry?: WaitlistEntry;
   feedbacks: FeedbackItem[];
   isSaved: boolean;
   onToggleSave: (eventId: string) => void;
@@ -85,6 +100,7 @@ export function EventDetailPage({
   liveRegisteredCount,
   currentUser,
   existingRegistration,
+  userWaitlistEntry,
   feedbacks,
   isSaved,
   onToggleSave,
@@ -132,6 +148,9 @@ export function EventDetailPage({
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [copiedRegId, setCopiedRegId] = useState(false);
+  const [zoomQrReg, setZoomQrReg] = useState<RegistrationItem | null>(null);
+  const [waitlistSubmitting, setWaitlistSubmitting] = useState(false);
+  const ticketQrCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const [rating, setRating] = useState(5);
@@ -139,11 +158,34 @@ export function EventDetailPage({
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
 
   const [detailTab, setDetailTab] = useState<EventDetailTab>('overview');
+  const effectiveTiers = useMemo(() => getEffectiveEventTiers(event), [event]);
+  const hasMultiTiers = Boolean(event.ticketTiers && event.ticketTiers.length > 0);
+  const [selectedTierId, setSelectedTierId] = useState<string>(() => {
+    const firstActive = effectiveTiers.find(
+      (t) => t.soldCount < t.maxSlots && isTierWithinSaleWindow(t).active
+    );
+    return firstActive?.id || effectiveTiers[0]?.id || 'standard';
+  });
+
   useEffect(() => {
     setDetailTab('overview');
     setTicketQuantity(1);
     setPaymentModalOpen(false);
+    const firstActive = effectiveTiers.find(
+      (t) => t.soldCount < t.maxSlots && isTierWithinSaleWindow(t).active
+    );
+    setSelectedTierId(firstActive?.id || effectiveTiers[0]?.id || 'standard');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [event.id]);
+
+  useEffect(() => {
+    if (!effectiveTiers.some((t) => t.id === selectedTierId)) {
+      const firstActive = effectiveTiers.find(
+        (t) => t.soldCount < t.maxSlots && isTierWithinSaleWindow(t).active
+      );
+      setSelectedTierId(firstActive?.id || effectiveTiers[0]?.id || 'standard');
+    }
+  }, [effectiveTiers, selectedTierId]);
 
   useEffect(() => {
     if (!paymentModalOpen) return;
@@ -188,12 +230,27 @@ export function EventDetailPage({
     100,
     Math.round((actualRegisteredCount / Math.max(1, event.maxSlots)) * 100)
   );
+  const selectedTier = effectiveTiers.find((t) => t.id === selectedTierId) || effectiveTiers[0];
+  const selectedTierSaleWindow = selectedTier
+    ? isTierWithinSaleWindow(selectedTier)
+    : { active: true, state: 'active' as const };
+  const selectedTierRemaining =
+    hasMultiTiers && selectedTier
+      ? Math.min(remaining, Math.max(0, selectedTier.maxSlots - selectedTier.soldCount))
+      : remaining;
+
+  const displayPriceInfo = useMemo(() => getEventDisplayPriceInfo(event), [event]);
   const paidEvent = isEventPaid(event);
-  const unitPrice = paidEvent ? Math.round(Number(event.ticketPrice || 0)) : 0;
-  const maxSelectableQty = Math.max(1, Math.min(10, remaining));
+  const unitPrice = hasMultiTiers && selectedTier
+    ? Math.max(0, Math.round(selectedTier.price))
+    : paidEvent
+    ? Math.round(Number(event.ticketPrice || 0))
+    : 0;
+  const isPaidOrder = unitPrice > 0;
+  const maxSelectableQty = Math.max(1, Math.min(10, selectedTierRemaining));
   const safeQuantity = Math.max(1, Math.min(maxSelectableQty, ticketQuantity));
-  const totalAmount = paidEvent ? unitPrice * safeQuantity : 0;
-  const ticketPriceLabel = paidEvent ? formatCurrencyVND(unitPrice, 'paid') : 'Miễn phí';
+  const totalAmount = isPaidOrder ? unitPrice * safeQuantity : 0;
+  const ticketPriceLabel = displayPriceInfo.label;
 
   useEffect(() => {
     if (ticketQuantity > maxSelectableQty) {
@@ -207,18 +264,22 @@ export function EventDetailPage({
     event.status !== 'paused' &&
     remaining > 0;
 
+  const canJoinWaitlist =
+    isFull &&
+    event.status !== 'cancelled' &&
+    event.status !== 'completed' &&
+    event.status !== 'paused' &&
+    (!existingRegistration || existingRegistration.status === 'cancelled');
+
   const canCancelExisting =
     Boolean(existingRegistration) &&
     existingRegistration?.status !== 'cancelled' &&
-    existingRegistration?.status !== 'attended' &&
+    !isRegistrationCheckedIn(existingRegistration?.status, existingRegistration?.checkedInAt) &&
     event.status !== 'completed';
 
   const canLeaveFeedback =
     Boolean(currentUser) &&
-    (existingRegistration?.status === 'attended' ||
-      (event.status === 'completed' &&
-        existingRegistration &&
-        existingRegistration.status !== 'cancelled'));
+    isRegistrationCheckedIn(existingRegistration?.status, existingRegistration?.checkedInAt);
 
   const mapsSearchUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
     event.location
@@ -249,17 +310,32 @@ export function EventDetailPage({
       onNotify('Sự kiện hiện không còn chỗ hoặc đang tạm đóng đăng ký.', 'error');
       return;
     }
+    if (hasMultiTiers && selectedTier) {
+      if (!selectedTierSaleWindow.active) {
+        onNotify(
+          selectedTierSaleWindow.state === 'upcoming'
+            ? `Hạng vé "${selectedTier.name}" chưa đến thời gian mở bán.`
+            : `Hạng vé "${selectedTier.name}" đã kết thúc thời gian mở bán.`,
+          'error'
+        );
+        return;
+      }
+      if (selectedTierRemaining <= 0) {
+        onNotify(`Hạng vé "${selectedTier.name}" đã hết vé. Vui lòng chọn hạng vé khác.`, 'error');
+        return;
+      }
+    }
     if (!guestName.trim() || !guestEmail.trim() || !guestPhone.trim()) {
       onNotify('Vui lòng điền đầy đủ họ tên, email và số điện thoại liên hệ.', 'error');
       return;
     }
-    if (safeQuantity > remaining) {
-      onNotify(`Hiện chỉ còn ${remaining} vé trống cho sự kiện này.`, 'error');
+    if (safeQuantity > selectedTierRemaining) {
+      onNotify(`Hiện chỉ còn ${selectedTierRemaining} vé trống cho hạng vé đã chọn.`, 'error');
       return;
     }
 
-    // Paid events require payment confirmation modal before creating registration
-    if (paidEvent) {
+    // Paid orders require payment confirmation modal before creating registration
+    if (isPaidOrder) {
       setPaymentRef(generatePaymentReference());
       setPaymentCountdownSec(900);
       setCopiedPayRef(false);
@@ -278,6 +354,8 @@ export function EventDetailPage({
         guestPhone,
         note,
         ticketQuantity: 1,
+        ticketTierId: selectedTier?.id,
+        ticketTierName: selectedTier?.name,
         paymentConfirmed: false,
       });
       onNotify(`Đăng ký tham gia thành công! Mã xác nhận của bạn: ${reg.ticketCode}.`);
@@ -315,6 +393,8 @@ export function EventDetailPage({
         guestPhone,
         note,
         ticketQuantity: safeQuantity,
+        ticketTierId: selectedTier?.id,
+        ticketTierName: selectedTier?.name,
         paymentConfirmed: true,
         paymentMethod: methodLabel,
         transactionRef: paymentRef,
@@ -331,6 +411,48 @@ export function EventDetailPage({
       );
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleJoinWaitlist() {
+    if (!currentUser) {
+      onNotify('Vui lòng đăng nhập để ghi danh vào Danh sách chờ.', 'error');
+      onRequireAuth();
+      return;
+    }
+    if (waitlistSubmitting) return;
+    setWaitlistSubmitting(true);
+    try {
+      await joinEventWaitlist({
+        event,
+        user: currentUser,
+        ticketTierId: selectedTier?.id,
+        ticketTierName: selectedTier?.name,
+      });
+      onNotify('Đã đăng ký Danh sách chờ thành công! Hệ thống sẽ báo ngay khi có người hủy vé.');
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Không thể tham gia danh sách chờ.',
+        'error'
+      );
+    } finally {
+      setWaitlistSubmitting(false);
+    }
+  }
+
+  async function handleLeaveWaitlist() {
+    if (!userWaitlistEntry || waitlistSubmitting) return;
+    setWaitlistSubmitting(true);
+    try {
+      await leaveEventWaitlist(userWaitlistEntry.id);
+      onNotify('Đã rời khỏi Danh sách chờ sự kiện.');
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Không thể rời danh sách chờ.',
+        'error'
+      );
+    } finally {
+      setWaitlistSubmitting(false);
     }
   }
 
@@ -405,7 +527,7 @@ export function EventDetailPage({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-2 h-9 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 bg-white dark:bg-slate-900/75 dark:backdrop-blur-md border border-slate-200/80 dark:border-white/15 hover:border-indigo-200 dark:hover:border-indigo-400/40 rounded-xl transition-colors cursor-pointer"
+          className="inline-flex items-center gap-2 h-9 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 hover:border-indigo-200 dark:hover:border-indigo-400/40 rounded-xl transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           <span>Quay lại Khám phá</span>
@@ -415,7 +537,7 @@ export function EventDetailPage({
           <button
             type="button"
             onClick={handleShare}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 bg-white dark:bg-slate-900/75 dark:backdrop-blur-md hover:bg-slate-50 dark:hover:bg-slate-800/80 border border-slate-200/80 dark:border-white/15 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 bg-white dark:bg-slate-900/88 hover:bg-slate-50 dark:hover:bg-slate-800/80 border border-slate-200/80 dark:border-white/15 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
           >
             <Share2 className="w-3.5 h-3.5" />
             <span>Chia sẻ</span>
@@ -426,7 +548,7 @@ export function EventDetailPage({
             className={`inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
               isSaved
                 ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
-                : 'bg-white dark:bg-slate-900/75 dark:backdrop-blur-md hover:bg-slate-50 dark:hover:bg-slate-800/80 border-slate-200/80 dark:border-white/15 text-slate-700 dark:text-slate-200'
+                : 'bg-white dark:bg-slate-900/88 hover:bg-slate-50 dark:hover:bg-slate-800/80 border-slate-200/80 dark:border-white/15 text-slate-700 dark:text-slate-200'
             }`}
           >
             <Bookmark className={`w-3.5 h-3.5 ${isSaved ? 'fill-current' : ''}`} />
@@ -436,7 +558,7 @@ export function EventDetailPage({
       </div>
 
       {/* Main Detail Shell */}
-      <article className="bg-white dark:bg-slate-900/75 dark:backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl overflow-hidden shadow-xs dark:shadow-black/30">
+      <article className="bg-white dark:bg-slate-900/88 border border-slate-200/80 dark:border-white/15 rounded-2xl overflow-hidden shadow-xs dark:shadow-black/30">
         {/* Hero Cover Banner */}
         <div className="relative aspect-[16/10] sm:aspect-[16/6] min-h-[240px] w-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
           <EventBanner src={event.bannerUrl} alt={event.title} category={event.category} className="w-full h-full" />
@@ -456,7 +578,7 @@ export function EventDetailPage({
                 }`}
               >
                 <Ticket className="w-3 h-3" />
-                <span>{paidEvent ? `${ticketPriceLabel} / vé` : 'Miễn phí'}</span>
+                <span>{paidEvent ? (displayPriceInfo.isMixed ? ticketPriceLabel : `${ticketPriceLabel} / vé`) : 'Miễn phí'}</span>
               </span>
               {avgRating && (
                 <>
@@ -832,14 +954,14 @@ export function EventDetailPage({
                 )}
               </div>
 
-              {canLeaveFeedback && (
+              {canLeaveFeedback ? (
                 <form
                   onSubmit={handleSendFeedback}
                   className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-400/30 bg-indigo-50/50 dark:bg-indigo-500/10 space-y-3"
                 >
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      Gửi đánh giá của bạn
+                      Gửi đánh giá của bạn (đã xác nhận check-in)
                     </span>
                     <div className="flex items-center gap-1">
                       {[1, 2, 3, 4, 5].map((star) => (
@@ -880,6 +1002,10 @@ export function EventDetailPage({
                     </button>
                   </div>
                 </form>
+              ) : (
+                <div className="p-3.5 rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-slate-950/60 text-xs text-slate-600 dark:text-slate-300">
+                  Chỉ người tham dự đã quét mã QR check-in thành công mới có thể gửi đánh giá cho sự kiện này.
+                </div>
               )}
 
               {eventFeedbacks.length === 0 ? (
@@ -923,7 +1049,7 @@ export function EventDetailPage({
           </div>
 
           {/* Right Sticky Registration Card */}
-          <aside className="lg:col-span-5 lg:sticky lg:top-20 bg-slate-50/60 dark:bg-slate-950/65 border border-slate-200/80 dark:border-white/15 rounded-2xl p-4 sm:p-6 space-y-5">
+          <aside className="lg:col-span-5 lg:sticky lg:top-20 bg-slate-50/70 dark:bg-slate-900/90 border border-slate-200/80 dark:border-white/15 rounded-2xl p-4 sm:p-6 space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -932,16 +1058,20 @@ export function EventDetailPage({
                   </span>
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md border ${
-                      paidEvent
+                      isPaidOrder
                         ? 'bg-indigo-50 dark:bg-indigo-500/15 border-indigo-200 dark:border-indigo-400/30 text-indigo-700 dark:text-indigo-300'
                         : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/30 text-emerald-700 dark:text-emerald-300'
                     }`}
                   >
-                    {paidEvent ? `${ticketPriceLabel} / vé` : 'Miễn phí'}
+                    {hasMultiTiers && selectedTier
+                      ? `${selectedTier.name} · ${selectedTier.price > 0 ? formatCurrencyVND(selectedTier.price, 'paid') : 'Miễn phí'}`
+                      : paidEvent
+                      ? `${ticketPriceLabel} / vé`
+                      : 'Miễn phí'}
                   </span>
                 </div>
                 <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
-                  {paidEvent ? 'Đặt vé & Thanh toán' : 'Đăng ký giữ chỗ trực tuyến'}
+                  {isPaidOrder ? 'Đặt vé & Thanh toán' : 'Đăng ký giữ chỗ trực tuyến'}
                 </div>
               </div>
               <div className="text-right shrink-0">
@@ -972,13 +1102,38 @@ export function EventDetailPage({
                   </span>
                 </div>
 
-                <div className="p-3 rounded-lg bg-white dark:bg-slate-900/80 border border-emerald-200/80 dark:border-emerald-400/20 space-y-2 text-xs">
+                {/* Hidden high-contrast QR Canvas for instant PNG Ticket download */}
+                <div className="sr-only" aria-hidden="true">
+                  <QRCodeCanvas
+                    ref={ticketQrCanvasRef}
+                    value={JSON.stringify({
+                      ticketCode: existingRegistration.ticketCode,
+                      eventId: existingRegistration.eventId,
+                      regId: existingRegistration.id,
+                    })}
+                    size={230}
+                    level="H"
+                    marginSize={2}
+                    fgColor="#0F172A"
+                    bgColor="#FFFFFF"
+                  />
+                </div>
+
+                <div className="p-3 rounded-lg bg-white dark:bg-slate-950/80 border border-emerald-200/80 dark:border-emerald-400/20 space-y-2 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-500 dark:text-slate-400">Mã vé check-in QR:</span>
                     <strong className="font-mono text-slate-900 dark:text-white">
                       {existingRegistration.ticketCode}
                     </strong>
                   </div>
+                  {existingRegistration.ticketTierName && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Hạng vé:</span>
+                      <strong className="text-indigo-700 dark:text-indigo-300">
+                        {existingRegistration.ticketTierName}
+                      </strong>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-500 dark:text-slate-400">Số lượng vé:</span>
                     <strong className="text-slate-900 dark:text-white tabular-nums">
@@ -1039,14 +1194,58 @@ export function EventDetailPage({
                 </div>
 
                 <div className="space-y-2">
-                  <button
-                    type="button"
-                    onClick={onViewMyTickets}
-                    className="ef-btn-tactile w-full min-h-[42px] inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl cursor-pointer"
-                  >
-                    <Ticket className="w-4 h-4" />
-                    <span>Xem mã QR &amp; Trạng thái tham gia</span>
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setZoomQrReg(existingRegistration)}
+                      className="ef-btn-tactile min-h-[40px] inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl cursor-pointer"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      <span>Phóng to mã QR</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          downloadTicketAsPng({
+                            reg: existingRegistration,
+                            event,
+                            qrSourceCanvas: ticketQrCanvasRef.current,
+                          });
+                          onNotify(`Đã tải vé điện tử ${existingRegistration.ticketCode}.png về máy.`);
+                        } catch (err) {
+                          onNotify(
+                            err instanceof Error ? err.message : 'Không thể tải vé PNG.',
+                            'error'
+                          );
+                        }
+                      }}
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-slate-700 dark:text-slate-100 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-white/15 rounded-xl cursor-pointer transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Tải vé PNG</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <a
+                      href={buildGoogleCalendarUrl(event, existingRegistration)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="min-h-[38px] inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-indigo-500/15 hover:bg-indigo-50 dark:hover:bg-indigo-500/25 border border-indigo-200 dark:border-indigo-400/30 rounded-xl transition-colors"
+                    >
+                      <CalendarPlus className="w-3.5 h-3.5" />
+                      <span>Google Calendar</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={onViewMyTickets}
+                      className="min-h-[38px] inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-white dark:bg-emerald-500/15 hover:bg-emerald-50 dark:hover:bg-emerald-500/25 border border-emerald-200 dark:border-emerald-400/30 rounded-xl cursor-pointer transition-colors"
+                    >
+                      <Ticket className="w-3.5 h-3.5" />
+                      <span>Vé của tôi</span>
+                    </button>
+                  </div>
 
                   {canCancelExisting && (
                     <button
@@ -1060,17 +1259,87 @@ export function EventDetailPage({
                 </div>
               </div>
             ) : !canBook ? (
-              <div className="p-4 rounded-xl bg-slate-100 dark:bg-slate-900/70 border border-slate-200 dark:border-white/10 text-sm text-slate-600 dark:text-slate-300">
-                {event.status === 'cancelled'
-                  ? 'Sự kiện này đã bị hủy.'
-                  : event.status === 'completed'
-                  ? 'Sự kiện này đã kết thúc.'
-                  : event.status === 'paused'
-                  ? 'Cổng đăng ký hiện đang tạm đóng để rà soát danh sách.'
-                  : 'Sự kiện đã hết chỗ trống.'}
+              <div className="space-y-3">
+                <div className="p-4 rounded-xl bg-slate-100 dark:bg-slate-950/75 border border-slate-200 dark:border-white/10 text-sm text-slate-600 dark:text-slate-300">
+                  {event.status === 'cancelled'
+                    ? 'Sự kiện này đã bị hủy.'
+                    : event.status === 'completed'
+                    ? 'Sự kiện này đã kết thúc.'
+                    : event.status === 'paused'
+                    ? 'Cổng đăng ký hiện đang tạm đóng để rà soát danh sách.'
+                    : 'Sự kiện hiện đã hết chỗ trống.'}
+                </div>
+
+                {canJoinWaitlist && (
+                  <div className="p-4 rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-400/30 space-y-3">
+                    <div className="flex items-start gap-2.5">
+                      <Bell className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          Danh sách chờ (Waitlist)
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                          Nếu có người tham dự hủy vé, hệ thống sẽ tự động ưu tiên thông báo theo thứ tự đăng ký (FIFO) để bạn đặt chỗ ngay.
+                        </p>
+                      </div>
+                    </div>
+
+                    {!currentUser ? (
+                      <button
+                        type="button"
+                        onClick={onRequireAuth}
+                        className="ef-btn-tactile w-full min-h-[40px] inline-flex items-center justify-center gap-2 py-2 px-4 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl cursor-pointer"
+                      >
+                        <Bell className="w-3.5 h-3.5" />
+                        <span>Đăng nhập để vào Danh sách chờ</span>
+                      </button>
+                    ) : userWaitlistEntry &&
+                      (userWaitlistEntry.status === 'waiting' ||
+                        userWaitlistEntry.status === 'notified') ? (
+                      <div className="space-y-2">
+                        <div className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900/90 border border-indigo-200 dark:border-indigo-400/25 text-xs font-semibold text-indigo-700 dark:text-indigo-300 flex items-center justify-between gap-2">
+                          <span>
+                            {userWaitlistEntry.status === 'notified'
+                              ? 'Đã được ưu tiên thông báo!'
+                              : 'Bạn đang ở trong Danh sách chờ'}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                            {formatShortDateVN(userWaitlistEntry.createdAt)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={waitlistSubmitting}
+                          onClick={handleLeaveWaitlist}
+                          className="w-full min-h-[38px] py-2 px-4 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-white dark:bg-rose-500/10 hover:bg-rose-50 dark:hover:bg-rose-500/20 border border-rose-200 dark:border-rose-400/30 rounded-xl cursor-pointer disabled:opacity-60"
+                        >
+                          {waitlistSubmitting ? 'Đang xử lý...' : 'Rời danh sách chờ'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={waitlistSubmitting}
+                        onClick={handleJoinWaitlist}
+                        className="ef-btn-tactile w-full min-h-[42px] inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl cursor-pointer disabled:opacity-60"
+                      >
+                        {waitlistSubmitting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Bell className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {waitlistSubmitting
+                            ? 'Đang ghi danh...'
+                            : 'Đăng ký Danh sách chờ (Waitlist)'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             ) : !currentUser ? (
-              <div className="p-5 rounded-xl bg-white dark:bg-slate-900/75 border border-indigo-200 dark:border-indigo-400/30 space-y-3">
+              <div className="p-5 rounded-xl bg-white dark:bg-slate-950/75 border border-indigo-200 dark:border-indigo-400/30 space-y-3">
                 <p className="text-sm font-semibold text-slate-900 dark:text-white">
                   {paidEvent
                     ? 'Đăng nhập để đặt vé & thanh toán'
@@ -1091,6 +1360,70 @@ export function EventDetailPage({
               </div>
             ) : (
               <form onSubmit={handleRegister} className="space-y-4">
+                {hasMultiTiers && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
+                        <Layers className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                        <span>Chọn hạng vé tham gia</span>
+                      </label>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {effectiveTiers.length} hạng vé
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {effectiveTiers.map((tier) => {
+                        const win = isTierWithinSaleWindow(tier);
+                        const tierLeft = Math.min(remaining, Math.max(0, tier.maxSlots - tier.soldCount));
+                        const disabled = tierLeft <= 0 || !win.active;
+                        const isSelected = selectedTier?.id === tier.id;
+                        return (
+                          <button
+                            key={tier.id}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => setSelectedTierId(tier.id)}
+                            className={`w-full p-3 rounded-xl border text-left transition-all ${
+                              disabled
+                                ? 'opacity-55 cursor-not-allowed bg-slate-100 dark:bg-slate-950/40 border-slate-200 dark:border-white/10'
+                                : isSelected
+                                ? 'cursor-pointer bg-white dark:bg-slate-950/90 border-indigo-600 dark:border-indigo-400 ring-2 ring-indigo-500/20'
+                                : 'cursor-pointer bg-white/80 dark:bg-slate-950/55 border-slate-200 dark:border-white/15 hover:border-indigo-300 dark:hover:border-indigo-400/40'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                {tier.name}
+                              </span>
+                              <span
+                                className={`text-xs font-extrabold tabular-nums ${
+                                  tier.price > 0
+                                    ? 'text-indigo-700 dark:text-indigo-300'
+                                    : 'text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {tier.price > 0 ? formatCurrencyVND(tier.price, 'paid') : 'Miễn phí'}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              <span className="truncate">{tier.description || 'Vé tham dự sự kiện'}</span>
+                              <span className="shrink-0 font-semibold tabular-nums">
+                                {!win.active
+                                  ? win.state === 'upcoming'
+                                    ? 'Chưa mở bán'
+                                    : 'Hết hạn bán'
+                                  : tierLeft > 0
+                                  ? `Còn ${tierLeft}/${tier.maxSlots}`
+                                  : 'Hết vé'}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Họ và tên người tham dự
@@ -1101,7 +1434,7 @@ export function EventDetailPage({
                     value={guestName}
                     onChange={(e) => setGuestName(e.target.value)}
                     placeholder="Nguyễn Văn An"
-                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-xl focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-xl focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   />
                 </div>
 
@@ -1115,7 +1448,7 @@ export function EventDetailPage({
                       required
                       value={guestEmail}
                       onChange={(e) => setGuestEmail(e.target.value)}
-                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                     />
                   </div>
                   <div>
@@ -1127,23 +1460,23 @@ export function EventDetailPage({
                       required
                       value={guestPhone}
                       onChange={(e) => setGuestPhone(e.target.value)}
-                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                     />
                   </div>
                 </div>
 
-                {paidEvent && (
-                  <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900/85 border border-indigo-200/80 dark:border-indigo-400/25 space-y-3">
+                {isPaidOrder && (
+                  <div className="p-3.5 rounded-xl bg-white dark:bg-slate-950/85 border border-indigo-200/80 dark:border-indigo-400/25 space-y-3">
                     <div className="flex items-center justify-between gap-3">
                       <div>
                         <div className="text-xs font-bold text-slate-900 dark:text-white">
                           Số lượng vé đặt mua
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                          Tối đa {maxSelectableQty} vé / lượt (còn {remaining} vé)
+                          Tối đa {maxSelectableQty} vé / lượt (còn {selectedTierRemaining} vé)
                         </div>
                       </div>
-                      <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 rounded-lg p-1">
+                      <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-white/15 rounded-lg p-1">
                         <button
                           type="button"
                           aria-label="Giảm số lượng vé"
@@ -1173,6 +1506,7 @@ export function EventDetailPage({
                     <div className="pt-2.5 border-t border-slate-100 dark:border-white/10 space-y-1 text-xs">
                       <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 tabular-nums">
                         <span>
+                          {selectedTier?.name ? `${selectedTier.name} · ` : ''}
                           {formatCurrencyVND(unitPrice, 'paid')} × {safeQuantity} vé
                         </span>
                         <span>{formatCurrencyVND(totalAmount, 'paid')}</span>
@@ -1196,13 +1530,13 @@ export function EventDetailPage({
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
                     placeholder="Đơn vị công tác hoặc câu hỏi gửi diễn giả..."
-                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-xl focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950/80 border border-slate-200 dark:border-white/15 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-xl focus:outline-none focus:border-indigo-600 dark:focus:border-indigo-400"
                   />
                 </div>
 
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || (hasMultiTiers && (selectedTierRemaining <= 0 || !selectedTierSaleWindow.active))}
                   className="ef-btn-tactile w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-3 px-5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {submitting ? (
@@ -1210,7 +1544,7 @@ export function EventDetailPage({
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>Đang ghi nhận lên Firestore...</span>
                     </>
-                  ) : paidEvent ? (
+                  ) : isPaidOrder ? (
                     <>
                       <Wallet className="w-4 h-4" />
                       <span>
@@ -1458,6 +1792,13 @@ export function EventDetailPage({
         loading={cancelling}
         onConfirm={handleCancelRegistration}
         onCancel={() => setConfirmCancelOpen(false)}
+      />
+
+      <QrZoomModal
+        registration={zoomQrReg}
+        event={event}
+        onClose={() => setZoomQrReg(null)}
+        onNotify={onNotify}
       />
     </div>
   );

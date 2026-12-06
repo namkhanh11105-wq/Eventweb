@@ -1,6 +1,7 @@
 import type {
   AssignableUserRole,
   EventCategory,
+  EventItem,
   EventStatus,
   GuestCategory,
   GuestRsvpStatus,
@@ -10,6 +11,7 @@ import type {
   RegistrationItem,
   RegistrationStatus,
   ServiceRequestStatus,
+  TicketTier,
   TicketType,
   UserAccountStatus,
   UserRole,
@@ -783,7 +785,12 @@ export const REGISTRATION_STATUS_META: Record<
     bgClass: 'bg-indigo-50 border-indigo-200 dark:bg-indigo-500/15 dark:border-indigo-400/30',
   },
   attended: {
-    label: 'Đã tham dự',
+    label: 'Đã check-in',
+    textClass: 'text-emerald-700 dark:text-emerald-300',
+    bgClass: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-500/15 dark:border-emerald-400/30',
+  },
+  checked_in: {
+    label: 'Đã check-in',
     textClass: 'text-emerald-700 dark:text-emerald-300',
     bgClass: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-500/15 dark:border-emerald-400/30',
   },
@@ -793,6 +800,13 @@ export const REGISTRATION_STATUS_META: Record<
     bgClass: 'bg-rose-50 border-rose-200 dark:bg-rose-500/15 dark:border-rose-400/30',
   },
 };
+
+export function isRegistrationCheckedIn(
+  status?: RegistrationStatus | string | null,
+  checkedInAt?: string | null
+): boolean {
+  return status === 'attended' || status === 'checked_in' || Boolean(checkedInAt);
+}
 
 export const USER_ROLE_OPTIONS: { value: AssignableUserRole; label: string; shortLabel: string }[] = [
   { value: 'user', label: 'User', shortLabel: 'User' },
@@ -924,8 +938,106 @@ export function calculateTicketFeeBreakdown(
   };
 }
 
-export function isEventPaid(event: { ticketType?: TicketType; ticketPrice?: number }): boolean {
+export function isEventPaid(event: {
+  ticketType?: TicketType;
+  ticketPrice?: number;
+  ticketTiers?: TicketTier[];
+}): boolean {
+  if (Array.isArray(event.ticketTiers) && event.ticketTiers.length > 0) {
+    return event.ticketTiers.some((t) => Number(t.price ?? 0) > 0);
+  }
   return event.ticketType === 'paid' && Number(event.ticketPrice ?? 0) > 0;
+}
+
+export function isTierWithinSaleWindow(
+  tier: TicketTier,
+  nowMs: number = Date.now()
+): { active: boolean; state: 'active' | 'upcoming' | 'ended' } {
+  if (tier.saleStartTime) {
+    const startMs = new Date(tier.saleStartTime).getTime();
+    if (!Number.isNaN(startMs) && nowMs < startMs) {
+      return { active: false, state: 'upcoming' };
+    }
+  }
+  if (tier.saleEndTime) {
+    const endMs = new Date(tier.saleEndTime).getTime();
+    if (!Number.isNaN(endMs) && nowMs > endMs) {
+      return { active: false, state: 'ended' };
+    }
+  }
+  return { active: true, state: 'active' };
+}
+
+export function getEffectiveEventTiers(
+  event: Pick<EventItem, 'ticketTiers' | 'maxSlots' | 'registeredCount' | 'ticketType' | 'ticketPrice'>
+): TicketTier[] {
+  if (Array.isArray(event.ticketTiers) && event.ticketTiers.length > 0) {
+    return event.ticketTiers.map((t, idx) => ({
+      id: t.id || `tier-${idx + 1}`,
+      name: t.name || `Hạng vé ${idx + 1}`,
+      price: Math.max(0, Math.round(Number(t.price ?? 0) || 0)),
+      maxSlots: Math.max(1, Math.round(Number(t.maxSlots ?? 1) || 1)),
+      soldCount: Math.max(0, Math.round(Number(t.soldCount ?? 0) || 0)),
+      saleStartTime: t.saleStartTime || '',
+      saleEndTime: t.saleEndTime || '',
+      description: t.description || '',
+    }));
+  }
+  const singlePrice =
+    event.ticketType === 'paid' && Number(event.ticketPrice ?? 0) > 0
+      ? Math.round(Number(event.ticketPrice ?? 0))
+      : 0;
+  return [
+    {
+      id: 'standard',
+      name: singlePrice > 0 ? 'Vé tiêu chuẩn' : 'Vé miễn phí',
+      price: singlePrice,
+      maxSlots: Math.max(1, Math.round(Number(event.maxSlots ?? 1) || 1)),
+      soldCount: Math.max(0, Math.round(Number(event.registeredCount ?? 0) || 0)),
+      description: singlePrice > 0 ? 'Vé tham dự sự kiện tiêu chuẩn' : 'Vé tham dự miễn phí',
+    },
+  ];
+}
+
+export function getEventDisplayPriceInfo(
+  event: Pick<EventItem, 'ticketType' | 'ticketPrice' | 'ticketTiers'>
+): { isFree: boolean; isMixed: boolean; minPrice: number; maxPrice: number; label: string } {
+  if (Array.isArray(event.ticketTiers) && event.ticketTiers.length > 0) {
+    const prices = event.ticketTiers.map((t) => Math.max(0, Math.round(Number(t.price ?? 0) || 0)));
+    const minPrice = Math.min(...prices);
+    const maxPrice = Math.max(...prices);
+    if (maxPrice <= 0) {
+      return { isFree: true, isMixed: false, minPrice: 0, maxPrice: 0, label: 'Miễn phí' };
+    }
+    if (minPrice === maxPrice) {
+      return {
+        isFree: false,
+        isMixed: false,
+        minPrice,
+        maxPrice,
+        label: formatCurrencyVND(minPrice, 'paid'),
+      };
+    }
+    return {
+      isFree: minPrice === 0,
+      isMixed: true,
+      minPrice,
+      maxPrice,
+      label:
+        minPrice === 0
+          ? `0đ – ${formatCurrencyVND(maxPrice, 'paid')}`
+          : `Từ ${formatCurrencyVND(minPrice, 'paid')}`,
+    };
+  }
+  const paid = event.ticketType === 'paid' && Number(event.ticketPrice ?? 0) > 0;
+  const p = paid ? Math.round(Number(event.ticketPrice ?? 0)) : 0;
+  return {
+    isFree: !paid,
+    isMixed: false,
+    minPrice: p,
+    maxPrice: p,
+    label: paid ? formatCurrencyVND(p, 'paid') : 'Miễn phí',
+  };
 }
 
 export function generatePaymentReference(): string {
@@ -966,17 +1078,18 @@ export function exportRegistrationsToCSV(
   filename = 'danh-sach-nguoi-tham-gia.csv'
 ): void {
   const headers = [
-    'Mã vé',
+    'Mã QR / Mã vé',
     'Sự kiện',
-    'Họ và tên',
+    'Họ tên',
     'Email',
     'Số điện thoại',
+    'Hạng vé',
     'Số lượng vé',
     'Đơn giá vé',
     'Tổng thanh toán',
     'Thanh toán',
     'Mã giao dịch',
-    'Trạng thái',
+    'Trạng thái check-in',
     'Thời gian đăng ký',
     'Thời gian Check-in',
     'Ghi chú',
@@ -996,18 +1109,26 @@ export function exportRegistrationsToCSV(
     const totalAmount = Number(r.totalAmount ?? unitPrice * qty);
     const payStatus: PaymentStatus =
       r.paymentStatus || (totalAmount > 0 ? 'paid' : 'free');
+    const checkInLabel = isRegistrationCheckedIn(r.status, r.checkedInAt)
+      ? 'Đã check-in'
+      : r.status === 'cancelled'
+      ? 'Đã hủy'
+      : r.status === 'pending'
+      ? 'Chờ duyệt'
+      : 'Chưa check-in';
     return [
       r.ticketCode || r.id,
       r.eventTitle,
       r.guestName,
       r.guestEmail,
       r.guestPhone,
+      r.ticketTierName || (unitPrice > 0 ? 'Vé tiêu chuẩn' : 'Vé miễn phí'),
       qty,
       unitPrice > 0 ? formatCurrencyVND(unitPrice, 'paid') : 'Miễn phí',
       totalAmount > 0 ? formatCurrencyVND(totalAmount, 'paid') : '0đ',
       PAYMENT_STATUS_META[payStatus]?.label || payStatus,
       r.transactionRef || '',
-      REGISTRATION_STATUS_META[r.status]?.label || r.status,
+      checkInLabel,
       formatDateTimeVN(r.registeredAt),
       r.checkedInAt ? formatDateTimeVN(r.checkedInAt) : '',
       r.note || '',

@@ -1,0 +1,187 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuperAdminEmail() {
+      return isAuthenticated()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'admin@eventflow.vn';
+    }
+
+    function userDocExists() {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isAdmin() {
+      return isSuperAdminEmail()
+        || (
+          userDocExists()
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        );
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isEventOrganizer(eventData) {
+      return isAuthenticated()
+        && (
+          eventData.clientUserId == request.auth.uid
+          || (
+            request.auth.token.email != null
+            && eventData.clientEmail != null
+            && eventData.clientEmail.lower() == request.auth.token.email.lower()
+          )
+        );
+    }
+
+    // Users collection
+    match /users/{userId} {
+      allow read: if isAdmin() || isOwner(userId);
+      allow create: if isOwner(userId)
+        && (
+          isSuperAdminEmail()
+          || (
+            request.resource.data.role == 'user'
+            && request.resource.data.status == 'active'
+          )
+        );
+      allow update: if isAdmin()
+        || (
+          isOwner(userId)
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.status == resource.data.status
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Events collection
+    match /events/{eventId} {
+      allow read: if true;
+      allow create: if isAdmin()
+        || (
+          isAuthenticated()
+          && request.resource.data.clientUserId == request.auth.uid
+          && request.resource.data.planningStatus == 'pending_review'
+        );
+      allow update: if isAdmin()
+        || (
+          isEventOrganizer(resource.data)
+          && (
+            request.resource.data.planningStatus == resource.data.planningStatus
+            || (
+              resource.data.planningStatus == 'rejected'
+              && request.resource.data.planningStatus == 'pending_review'
+            )
+          )
+        )
+        || (
+          isAuthenticated()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['registeredCount', 'checkedInCount', 'ticketTiers', 'updatedAt'])
+        );
+      allow delete: if isAdmin()
+        || (
+          isEventOrganizer(resource.data)
+          && resource.data.planningStatus in ['pending_review', 'rejected']
+        );
+    }
+
+    // Registrations & mirrored Tickets collections
+    match /registrations/{regId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin()
+        || (isAuthenticated() && request.resource.data.userId == request.auth.uid);
+      allow update: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid)
+        || (
+          isAuthenticated()
+          && exists(/databases/$(database)/documents/events/$(resource.data.eventId))
+          && isEventOrganizer(
+            get(/databases/$(database)/documents/events/$(resource.data.eventId)).data
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /tickets/{ticketId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin()
+        || (isAuthenticated() && request.resource.data.userId == request.auth.uid);
+      allow update: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid)
+        || (
+          isAuthenticated()
+          && exists(/databases/$(database)/documents/events/$(resource.data.eventId))
+          && isEventOrganizer(
+            get(/databases/$(database)/documents/events/$(resource.data.eventId)).data
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Waitlist collection (FIFO ticket release queue)
+    match /waitlist/{waitlistId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid;
+      allow update: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid)
+        || (
+          isAuthenticated()
+          && resource.data.status == 'waiting'
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'notifiedAt'])
+        );
+      allow delete: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid);
+    }
+
+    // User notifications collection
+    match /notifications/{notifId} {
+      allow read: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAuthenticated();
+      allow update, delete: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid);
+    }
+
+    // Admin audit logs collection
+    match /audit_logs/{logId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Event feedback & ratings (1-5 stars for checked-in attendees)
+    match /feedbacks/{feedbackId} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        || (isAuthenticated() && request.resource.data.userId == request.auth.uid);
+      allow delete: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid);
+    }
+
+    // Public contact form inquiries
+    match /contact_inquiries/{inquiryId} {
+      allow create: if true;
+      allow read, update, delete: if isAdmin();
+    }
+
+    // Public site configuration
+    match /site_settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Connection probe document
+    match /test/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+  }
+}
